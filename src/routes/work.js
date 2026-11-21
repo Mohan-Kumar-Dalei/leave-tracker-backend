@@ -34,7 +34,11 @@ router.use(async (req, _res, next) => {
 // or a day gone by; whoever sets their targets can correct it.
 
 const monthParam = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
-const count = z.coerce.number().min(0).max(100000).refine((value) => Number.isInteger(value * 2), 'Use whole numbers');
+const count = z.coerce
+  .number()
+  .min(0)
+  .max(100000)
+  .refine((value) => Number.isInteger(value * 2), 'Use whole numbers');
 const task = z.string().trim().min(1, 'Name the work').max(60);
 
 // Where the work is done: a sheet or admin page by name, and its link.
@@ -45,13 +49,47 @@ const sourceUrl = z
   .max(500)
   .refine((value) => value === '' || /^https?:\/\/\S+$/i.test(value), 'Use a link that starts with http:// or https://');
 // What came of the work: up to 20 lines of a label and a count.
-const breakdown = z
-  .array(z.strictObject({ label: z.string().trim().min(1, 'Name it, like Fixed').max(40), count }))
-  .max(20);
+const breakdown = z.array(z.strictObject({ label: z.string().trim().min(1, 'Name it, like Fixed').max(40), count })).max(20);
 
-// The comment a breakdown becomes, in the shape the team writes them.
-const breakdownText = (entry) =>
-  [`Task ${entry.task}`, ...(entry.achieved !== null && entry.achieved !== undefined ? [`Total done ${entry.achieved}`] : []), ...entry.breakdown.map((line) => `${line.label} ${line.count}`)].join('\n');
+// The comment a day's counts become, in the shape the team writes them: each
+// piece of work (the sheet it was done on) with how many were done, then what
+// came of it, a rule under every line. Work done in two places is in one
+// comment.
+//
+//   Sourcing Error Report:- 53
+//   ----------------------------
+//   Fixed :- 46
+//   ----------------------------
+const RULE = '-'.repeat(28);
+const dayCommentText = (entries) =>
+  entries
+    .flatMap((entry) => {
+      const done = entry.achieved ?? entry.breakdown.reduce((sum, line) => sum + line.count, 0);
+      return [`${entry.task}:- ${done}`, ...entry.breakdown.map((line) => `${line.label} :- ${line.count}`)];
+    })
+    .map((line) => `${line}\n${RULE}`)
+    .join('\n');
+
+// Writes, rewrites or removes the comment made from a person's counts on a
+// day, from all their work that day that has counts.
+async function writeDayComment(user, date, author) {
+  const entries = await WorkEntry.find({ user, date, 'breakdown.0': { $exists: true } }).sort({ createdAt: 1, _id: 1 });
+  // The older kind, one comment for each piece of work, gives way to this one.
+  await WorkComment.deleteMany({ user, date, entry: { $ne: null } });
+  const existing = await WorkComment.findOne({ user, date, fromCounts: true });
+  if (!entries.length) {
+    if (existing) await existing.deleteOne();
+    return;
+  }
+  const text = dayCommentText(entries);
+  if (!existing) {
+    await WorkComment.create({ user, date, author, text, fromCounts: true });
+  } else if (existing.text !== text) {
+    existing.text = text;
+    existing.editedAt = new Date();
+    await existing.save();
+  }
+}
 
 const sheetQuery = z.object({ month: monthParam.optional(), department: z.string().trim().max(60).optional() });
 
@@ -212,20 +250,8 @@ router.put(
     if (filling) entry.filledBy = req.user._id;
     await entry.save();
 
-    // The breakdown becomes (or rewrites) the comment on the day.
-    if (counts !== undefined) {
-      const text = breakdownText(entry);
-      const existing = await WorkComment.findOne({ entry: entry._id });
-      if (!entry.breakdown.length) {
-        if (existing) await existing.deleteOne();
-      } else if (existing) {
-        existing.text = text;
-        existing.editedAt = new Date();
-        await existing.save();
-      } else {
-        await WorkComment.create({ user, date: parseDay(date), author: req.user._id, text, entry: entry._id });
-      }
-    }
+    // The day's counts become (or rewrite) the comment on the day.
+    if (counts !== undefined || achieved !== undefined) await writeDayComment(user, parseDay(date), req.user._id);
     res.json({ entry });
     broadcastChange();
   },
@@ -234,24 +260,23 @@ router.put(
 // Removes many pieces of work at once (a person's month, or a whole piece
 // of work for everyone), for a team lead, assistant manager or manager. Each
 // must be work they may lead; the comments written from them go too.
-router.post(
-  '/entries/remove',
-  validate({ body: z.strictObject({ ids: z.array(objectId).min(1).max(3000) }) }),
-  async (req, res) => {
-    const entries = await WorkEntry.find({ _id: { $in: req.valid.body.ids } }).select('user date task');
-    const rights = new Map();
-    for (const entry of entries) {
-      const key = `${entry.user}|${toDayString(entry.date).slice(0, 7)}`;
-      if (!rights.has(key)) rights.set(key, await rightsOver(req.user, String(entry.user), entry.date));
-      if (!rights.get(key).canLead) throw forbidden(`You cannot remove ${rights.get(key).name}'s work.`);
-    }
-    const ids = entries.map((entry) => entry._id);
-    await WorkEntry.deleteMany({ _id: { $in: ids } });
-    await WorkComment.deleteMany({ entry: { $in: ids } });
-    res.json({ removed: ids.length });
-    broadcastChange();
-  },
-);
+router.post('/entries/remove', validate({ body: z.strictObject({ ids: z.array(objectId).min(1).max(3000) }) }), async (req, res) => {
+  const entries = await WorkEntry.find({ _id: { $in: req.valid.body.ids } }).select('user date task');
+  const rights = new Map();
+  for (const entry of entries) {
+    const key = `${entry.user}|${toDayString(entry.date).slice(0, 7)}`;
+    if (!rights.has(key)) rights.set(key, await rightsOver(req.user, String(entry.user), entry.date));
+    if (!rights.get(key).canLead) throw forbidden(`You cannot remove ${rights.get(key).name}'s work.`);
+  }
+  const ids = entries.map((entry) => entry._id);
+  await WorkEntry.deleteMany({ _id: { $in: ids } });
+  await WorkComment.deleteMany({ entry: { $in: ids } });
+  // Each day touched gets its counts comment written again without them.
+  const days = new Map(entries.map((entry) => [`${entry.user}|${entry.date.toISOString()}`, entry]));
+  for (const entry of days.values()) await writeDayComment(entry.user, entry.date, req.user._id);
+  res.json({ removed: ids.length });
+  broadcastChange();
+});
 
 // Work a lead assigned is removed only by a lead (or someone above); work
 // someone added for themselves, they may remove themselves.
@@ -263,6 +288,7 @@ router.delete('/entries/:id', validate({ params: idParams }), async (req, res) =
   if (!person.canLead && !ownWork) throw forbidden('Work your team lead assigned can only be removed by them or your assistant manager.');
   await entry.deleteOne();
   await WorkComment.deleteMany({ entry: entry._id });
+  await writeDayComment(entry.user, entry.date, req.user._id);
   res.status(204).end();
   broadcastChange();
 });
@@ -272,7 +298,7 @@ router.delete('/entries/:id', validate({ params: idParams }), async (req, res) =
 // above them) can answer. Whoever wrote a comment may remove it.
 router.post(
   '/comments',
-  validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().min(1, 'Write the comment.').max(2000) }) }),
+  validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().min(1, 'Write the comment.').max(4000) }) }),
   async (req, res) => {
     const { user, date, text } = req.valid.body;
     const person = await rightsOver(req.user, user, parseDay(date));
@@ -286,7 +312,7 @@ router.post(
 // Whoever wrote a comment may change it.
 router.patch(
   '/comments/:id',
-  validate({ params: idParams, body: z.strictObject({ text: z.string().trim().min(1, 'Write the comment.').max(2000) }) }),
+  validate({ params: idParams, body: z.strictObject({ text: z.string().trim().min(1, 'Write the comment.').max(4000) }) }),
   async (req, res) => {
     const comment = await WorkComment.findById(req.valid.params.id);
     if (!comment) throw notFound('That comment was not found.');
@@ -335,7 +361,9 @@ router.post(
   async (req, res) => {
     const { users, from, to } = req.valid.body;
     const kind = await typeNamed(req.valid.body.category);
-    const given = req.valid.body.lines ?? (req.valid.body.task && req.valid.body.target !== undefined ? [{ task: req.valid.body.task, target: req.valid.body.target }] : []);
+    const given =
+      req.valid.body.lines ??
+      (req.valid.body.task && req.valid.body.target !== undefined ? [{ task: req.valid.body.task, target: req.valid.body.target }] : []);
     if (!given.length) throw badRequest('Give the work and its target.');
     // A piece without a name is the kind of work itself.
     const lines = given.map((line) => ({ task: line.task?.trim() || kind, target: line.target, sourceUrl: line.sourceUrl ?? '' }));
@@ -353,9 +381,17 @@ router.post(
     if (refused.length) throw forbidden(`You cannot set targets for ${refused.map((person) => person.name).join(', ')}.`);
 
     const holidays = new Set(
-      (await Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('date')).map((holiday) => toDayString(holiday.date)),
+      (await Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('date')).map((holiday) =>
+        toDayString(holiday.date),
+      ),
     );
-    const leaves = await Leave.find({ user: { $in: users }, status: 'approved', session: 'full', from: { $lte: end }, to: { $gte: start } }).select('user from to');
+    const leaves = await Leave.find({
+      user: { $in: users },
+      status: 'approved',
+      session: 'full',
+      from: { $lte: end },
+      to: { $gte: start },
+    }).select('user from to');
     const onLeave = (id, date) => leaves.some((leave) => String(leave.user) === id && leave.from <= date && leave.to >= date);
 
     let set = 0;

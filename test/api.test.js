@@ -82,12 +82,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  await Promise.all([
-    User.deleteMany({}),
-    Leave.deleteMany({}),
-    Holiday.deleteMany({}),
-    LeaveType.deleteMany({}),
-  ]);
+  await Promise.all([User.deleteMany({}), Leave.deleteMany({}), Holiday.deleteMany({}), LeaveType.deleteMany({})]);
   [casual, rh, lwp] = await LeaveType.create([
     { name: 'Casual', code: 'CL', annualQuota: 3 },
     { name: 'Restricted', code: 'RH', annualQuota: 1, restrictedHolidayOnly: true },
@@ -115,10 +110,7 @@ describe('day counting', () => {
 describe('auth', () => {
   it('sets httpOnly strict cookies and never returns the password hash', async () => {
     const user = await makeUser();
-    const res = await request(app)
-      .post('/api/auth/login')
-      .send({ email: user.email, password: PASSWORD })
-      .expect(200);
+    const res = await request(app).post('/api/auth/login').send({ email: user.email, password: PASSWORD }).expect(200);
 
     const cookies = res.headers['set-cookie'].join(';');
     assert.match(cookies, /HttpOnly/);
@@ -198,7 +190,7 @@ describe('access control', () => {
     await agent.get('/api/admin/employees').expect(403);
   });
 
-  it('does not let an employee cancel someone else\'s leave', async () => {
+  it("does not let an employee cancel someone else's leave", async () => {
     const owner = await signIn(await makeUser());
     const other = await signIn(await makeUser());
     const { body } = await apply(owner, { from: '2031-03-03', to: '2031-03-03' }).expect(201);
@@ -263,9 +255,7 @@ describe('applying for leave', () => {
     assert.match(sunday.body.message, /Sunday or a holiday/);
 
     await apply(agent, { from: '2031-03-05', to: '2031-03-05' }).expect(400);
-    const preview = await agent
-      .post('/api/leaves/preview')
-      .send({ leaveTypeId: casual.id, from: '2031-03-09', to: '2031-03-09' });
+    const preview = await agent.post('/api/leaves/preview').send({ leaveTypeId: casual.id, from: '2031-03-09', to: '2031-03-09' });
     assert.equal(preview.status, 400);
   });
 
@@ -274,10 +264,7 @@ describe('applying for leave', () => {
     const saturday = await apply(agent, { from: '2031-03-08', to: '2031-03-08' }).expect(201);
     assert.equal(saturday.body.leave.days, 1);
 
-    const preview = await agent
-      .post('/api/leaves/preview')
-      .send({ leaveTypeId: lwp.id, from: '2031-03-14', to: '2031-03-17' })
-      .expect(200);
+    const preview = await agent.post('/api/leaves/preview').send({ leaveTypeId: lwp.id, from: '2031-03-14', to: '2031-03-17' }).expect(200);
     assert.equal(preview.body.days, 3);
   });
 
@@ -334,10 +321,7 @@ describe('review flow', () => {
     const { body } = await apply(employee, { from: '2031-03-03', to: '2031-03-04' }).expect(201);
     assert.equal(body.leave.status, 'pending');
 
-    const reviewed = await admin
-      .patch(`/api/admin/leaves/${body.leave.id}/review`)
-      .send({ decision: 'approved' })
-      .expect(200);
+    const reviewed = await admin.patch(`/api/admin/leaves/${body.leave.id}/review`).send({ decision: 'approved' }).expect(200);
     assert.equal(reviewed.body.leave.status, 'approved');
 
     const summary = await employee.get(`/api/me/summary?year=${YEAR}`).expect(200);
@@ -386,7 +370,9 @@ describe('review flow', () => {
       for (let i = 0; i < 20; i += 1) {
         const res = await agent.get('/api/notifications');
         if (res.body.unread > 0) return res.body;
-        await new Promise((resolve) => { setTimeout(resolve, 25); });
+        await new Promise((resolve) => {
+          setTimeout(resolve, 25);
+        });
       }
       return { unread: 0 };
     };
@@ -400,7 +386,10 @@ describe('review flow', () => {
     const agent = await signIn(await makeUser({ role: 'admin' }));
     const person = { name: 'New Joiner', email: 'new.joiner@example.com', employeeId: 'NEW-1' };
 
-    await agent.post('/api/admin/employees').send({ ...person, password: 'short1' }).expect(400);
+    await agent
+      .post('/api/admin/employees')
+      .send({ ...person, password: 'short1' })
+      .expect(400);
 
     const { body } = await agent
       .post('/api/admin/employees')
@@ -409,10 +398,7 @@ describe('review flow', () => {
     assert.equal(body.user.passwordHash, undefined);
     assert.equal(JSON.stringify(body).includes('Joiner@2026'), false);
 
-    await request(app)
-      .post('/api/auth/login')
-      .send({ email: person.email, password: 'Joiner@2026' })
-      .expect(200);
+    await request(app).post('/api/auth/login').send({ email: person.email, password: 'Joiner@2026' }).expect(200);
   });
 
   it('needs a password to add an employee', async () => {
@@ -458,10 +444,7 @@ describe('balance changes', () => {
     const admin = await signIn(await makeUser({ role: 'admin' }));
     const base = `/api/admin/employees/${person.id}/adjustments`;
     await BalanceAdjustment.deleteMany({});
-    const { body } = await admin
-      .post(base)
-      .send({ leaveTypeId: casual.id, year: YEAR, days: 2, reason: 'Worked on Sunday' })
-      .expect(201);
+    const { body } = await admin.post(base).send({ leaveTypeId: casual.id, year: YEAR, days: 2, reason: 'Worked on Sunday' }).expect(201);
     return { employee, admin, url: `${base}/${body.adjustment.id}` };
   }
 
@@ -516,7 +499,7 @@ describe('balance changes', () => {
     await admin.patch(url).send({ days: 1, reason: 'Trying to reduce' }).expect(409);
   });
 
-  it('stays closed to employees, and an employee cannot close someone else\'s banner', async () => {
+  it("stays closed to employees, and an employee cannot close someone else's banner", async () => {
     const { employee, admin, url } = await setup();
     await employee.patch(url).send({ days: 9, reason: 'Giving myself days' }).expect(403);
     await employee.delete(url).expect(403);
@@ -538,7 +521,9 @@ describe('notifications', () => {
     let body = {};
     for (let i = 0; i < 20 && !body.unread; i += 1) {
       ({ body } = await admin.get('/api/notifications'));
-      await new Promise((resolve) => { setTimeout(resolve, 25); });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 25);
+      });
     }
     assert.equal(body.items.length, 1);
 
@@ -570,7 +555,10 @@ describe('admin schedule', () => {
 
     await employee.get('/api/admin/schedule').expect(403);
     const { body } = await admin.get(`/api/admin/schedule?year=${YEAR}`).expect(200);
-    assert.deepEqual(body.upcoming.map((entry) => entry.title), ['Asha Rao', 'Spring Day']);
+    assert.deepEqual(
+      body.upcoming.map((entry) => entry.title),
+      ['Asha Rao', 'Spring Day'],
+    );
     assert.match(body.upcoming[0].detail, /Casual, 1 day\. Family function/);
   });
 });
@@ -739,7 +727,16 @@ describe('leave mail text and CC', () => {
     assert.match(saved, /href="https:\/\/example.com" target="_blank" rel="noopener noreferrer"/);
     assert.match(saved, /<img src="https:\/\/ci3.googleusercontent.com\/meips\/logo.png" \/>/);
     assert.equal((saved.match(/<img/g) ?? []).length, 2, 'pictures without a usable https link are dropped');
-    for (const unsafe of ['onerror', 'script', 'javascript:', 'http://example.com/x.png', 'mail.google.com', '<form', '<input', 'position']) {
+    for (const unsafe of [
+      'onerror',
+      'script',
+      'javascript:',
+      'http://example.com/x.png',
+      'mail.google.com',
+      '<form',
+      '<input',
+      'position',
+    ]) {
       assert.equal(saved.includes(unsafe), false, unsafe);
     }
 
@@ -778,7 +775,12 @@ describe('leave mail text and CC', () => {
     assert.equal(saved.includes('<font>'), false, 'empty tags are gone');
     assert.equal(/\s{2,}/.test(saved), false, 'no runs of spaces');
 
-    const middle = (await agent.patch('/api/me/profile').send({ signatureHtml: `<b>A</b>${blank.repeat(4)}<b>B</b>` }).expect(200)).body;
+    const middle = (
+      await agent
+        .patch('/api/me/profile')
+        .send({ signatureHtml: `<b>A</b>${blank.repeat(4)}<b>B</b>` })
+        .expect(200)
+    ).body;
     assert.equal(middle.user.signatureHtml, '<b>A</b><br><br><b>B</b>', 'many blank lines become one');
   });
 
@@ -832,11 +834,17 @@ describe('hidden test accounts', () => {
     await apply(colleague, { from: '2031-05-06', to: '2031-05-06' }).expect(201);
 
     const employees = await admin.get('/api/admin/employees').expect(200);
-    assert.equal(employees.body.items.some((person) => person.name === 'Hidden Tester'), false);
+    assert.equal(
+      employees.body.items.some((person) => person.name === 'Hidden Tester'),
+      false,
+    );
     assert.ok(employees.body.items.some((person) => person.name === 'Visible Person'));
 
     const requests = await admin.get('/api/admin/leaves?status=pending').expect(200);
-    assert.equal(requests.body.items.some((leave) => leave.id === body.leave.id), false);
+    assert.equal(
+      requests.body.items.some((leave) => leave.id === body.leave.id),
+      false,
+    );
     assert.equal(requests.body.total, 1);
     const search = await admin.get('/api/admin/leaves?q=Hidden').expect(200);
     assert.equal(search.body.total, 0);
@@ -845,14 +853,23 @@ describe('hidden test accounts', () => {
     assert.equal(overview.body.pendingCount, 1);
 
     const calendar = await colleague.get('/api/team-calendar?month=2031-05').expect(200);
-    assert.equal(calendar.body.leaves.some((leave) => leave.name === 'Hidden Tester'), false);
+    assert.equal(
+      calendar.body.leaves.some((leave) => leave.name === 'Hidden Tester'),
+      false,
+    );
     assert.equal(calendar.body.leaves.length, 1);
 
     const compose = await colleague.get('/api/me/compose').expect(200);
-    assert.equal(compose.body.contacts.some((contact) => contact.email === tester.email), false);
+    assert.equal(
+      compose.body.contacts.some((contact) => contact.email === tester.email),
+      false,
+    );
 
     const notes = await admin.get('/api/notifications').expect(200);
-    assert.equal(notes.body.items.some((note) => note.title.includes('Hidden Tester')), false);
+    assert.equal(
+      notes.body.items.some((note) => note.title.includes('Hidden Tester')),
+      false,
+    );
     assert.ok(notes.body.items.some((note) => note.title.includes('Visible Person')));
 
     const own = await testerAgent.get('/api/me/leaves').expect(200);
@@ -886,8 +903,14 @@ describe('admin records a leave someone took', () => {
 
     // On the employee page it shows under the year's leave and the balance changes.
     const page = (await admin.get(`/api/admin/employees/${person.id}?year=${YEAR}`).expect(200)).body;
-    assert.deepEqual(page.recent.map((leave) => leave.id), [body.leave.id]);
-    assert.deepEqual(page.recorded.map((leave) => leave.id), [body.leave.id]);
+    assert.deepEqual(
+      page.recent.map((leave) => leave.id),
+      [body.leave.id],
+    );
+    assert.deepEqual(
+      page.recorded.map((leave) => leave.id),
+      [body.leave.id],
+    );
     assert.ok(page.recorded[0].recordedBy.name);
   });
 
@@ -895,11 +918,25 @@ describe('admin records a leave someone took', () => {
     const person = await makeUser({ name: 'Mixed Leave' });
     const employee = await signIn(person);
     const admin = await signIn(await makeUser({ role: 'admin' }));
-    const applied = (await employee.post('/api/leaves').send({ leaveTypeId: casual.id, from: '2031-04-01', to: '2031-04-01', reason: 'Family function' }).expect(201)).body.leave;
-    const recorded = (await admin.post(`/api/admin/employees/${person.id}/leaves`).send({ leaveTypeId: casual.id, from: '2031-04-02', to: '2031-04-02' }).expect(201)).body.leave;
+    const applied = (
+      await employee
+        .post('/api/leaves')
+        .send({ leaveTypeId: casual.id, from: '2031-04-01', to: '2031-04-01', reason: 'Family function' })
+        .expect(201)
+    ).body.leave;
+    const recorded = (
+      await admin
+        .post(`/api/admin/employees/${person.id}/leaves`)
+        .send({ leaveTypeId: casual.id, from: '2031-04-02', to: '2031-04-02' })
+        .expect(201)
+    ).body.leave;
 
     let page = (await admin.get(`/api/admin/employees/${person.id}?year=${YEAR}`).expect(200)).body;
-    assert.deepEqual(page.recent.map((leave) => leave.id), [recorded.id], 'the pending one is not listed yet');
+    assert.deepEqual(
+      page.recent.map((leave) => leave.id),
+      [recorded.id],
+      'the pending one is not listed yet',
+    );
 
     // Only recorded leave can be taken back here, and only by an admin.
     await admin.delete(`/api/admin/employees/${person.id}/leaves/${applied.id}`).expect(404);
@@ -958,7 +995,7 @@ describe('admin records several days of leave', () => {
 });
 
 describe('team page', () => {
-  it('lists active people with today\'s leave, and leaves out hidden and inactive ones', async () => {
+  it("lists active people with today's leave, and leaves out hidden and inactive ones", async () => {
     const { todayString } = await import('../src/utils/dates.js');
     const today = parseDay(todayString('Asia/Kolkata'));
     const viewer = await makeUser({ name: 'Team Viewer', designation: 'Senior Analyst', phone: '+91 90000 00009' });
@@ -969,8 +1006,26 @@ describe('team page', () => {
     await makeUser({ name: 'Gone Person', isActive: false });
 
     await Leave.create([
-      { user: away._id, leaveType: casual._id, from: today, to: today, days: 1, year: today.getUTCFullYear(), reason: 'x', status: 'approved' },
-      { user: unpaid._id, leaveType: lwp._id, from: today, to: today, days: 1, year: today.getUTCFullYear(), reason: 'x', status: 'approved' },
+      {
+        user: away._id,
+        leaveType: casual._id,
+        from: today,
+        to: today,
+        days: 1,
+        year: today.getUTCFullYear(),
+        reason: 'x',
+        status: 'approved',
+      },
+      {
+        user: unpaid._id,
+        leaveType: lwp._id,
+        from: today,
+        to: today,
+        days: 1,
+        year: today.getUTCFullYear(),
+        reason: 'x',
+        status: 'approved',
+      },
     ]);
 
     const agent = await signIn(viewer);
@@ -1021,7 +1076,6 @@ describe('team page', () => {
 });
 
 describe('organisation', () => {
-
   beforeEach(async () => {
     await Department.init();
     await Department.deleteMany({});
@@ -1071,10 +1125,7 @@ describe('organisation', () => {
     assert.equal(org.departments.find((d) => d.name === 'Sales').lead.id, lead.id);
 
     await owner.patch(`/api/org/departments/${sales.id}`).send({ lead: null }).expect(200);
-    await owner
-      .patch(`/api/org/departments/${sales.id}`)
-      .send({ lead: new mongoose.Types.ObjectId().toString() })
-      .expect(400);
+    await owner.patch(`/api/org/departments/${sales.id}`).send({ lead: new mongoose.Types.ObjectId().toString() }).expect(400);
     org = (await owner.get('/api/org').expect(200)).body;
     assert.equal(org.departments.find((d) => d.name === 'Sales').lead, null);
 
@@ -1088,14 +1139,23 @@ describe('organisation', () => {
     const sales = (await owner.post('/api/org/departments').send({ name: 'Sales' }).expect(201)).body.department;
     const person = { name: 'Asha Rani Das', email: 'asha.das@example.com', designation: 'Assistant Manager' };
 
-    const { body } = await owner.post('/api/org/people').send({ ...person, department: sales.id }).expect(201);
+    const { body } = await owner
+      .post('/api/org/people')
+      .send({ ...person, department: sales.id })
+      .expect(201);
     const year = new Date().getFullYear();
     assert.equal(body.startingPassword, `Asha@${year}`);
     assert.equal(body.person.department, 'Sales');
     assert.equal(body.person.role, 'employee');
 
-    await request(app).post('/api/auth/login').send({ email: person.email, password: `Asha@${year}` }).expect(200);
-    await owner.post('/api/org/people').send({ ...person, department: sales.id }).expect(409);
+    await request(app)
+      .post('/api/auth/login')
+      .send({ email: person.email, password: `Asha@${year}` })
+      .expect(200);
+    await owner
+      .post('/api/org/people')
+      .send({ ...person, department: sales.id })
+      .expect(409);
 
     // They can now be the department lead.
     await owner.patch(`/api/org/departments/${sales.id}`).send({ lead: body.person.id }).expect(200);
@@ -1117,19 +1177,16 @@ describe('organisation', () => {
     assert.equal(invite.role, 'assistant');
     assert.equal(invite.email, 'sita@example.com');
     const sitaPassword = 'sita-pass-123';
-    await request(app)
-      .post(`/api/join/invite/${inviteToken}`)
-      .send({ name: 'Sita Das', password: sitaPassword })
-      .expect(201);
-    await request(app)
-      .post(`/api/join/invite/${inviteToken}`)
-      .send({ name: 'Sita Das', password: sitaPassword })
-      .expect(409);
+    await request(app).post(`/api/join/invite/${inviteToken}`).send({ name: 'Sita Das', password: sitaPassword }).expect(201);
+    await request(app).post(`/api/join/invite/${inviteToken}`).send({ name: 'Sita Das', password: sitaPassword }).expect(409);
 
     const sita = request.agent(app);
     await sita.post('/api/auth/login').send({ email: 'sita@example.com', password: sitaPassword }).expect(200);
     const mine = (await sita.get('/api/departments/mine').expect(200)).body.items;
-    assert.deepEqual(mine.map((item) => item.name), ['3PP']);
+    assert.deepEqual(
+      mine.map((item) => item.name),
+      ['3PP'],
+    );
     const sitaId = String((await Department.findById(dept.id)).admins[0]);
 
     // Someone opens the join link and asks to join.
@@ -1189,7 +1246,10 @@ describe('organisation', () => {
     const managerMine = (await owner.get('/api/departments/mine').expect(200)).body.items.map((item) => item.name);
     assert.ok(managerMine.includes('Other Team') && managerMine.includes('3PP'));
     await owner.get(`/api/departments/${other.id}`).expect(200);
-    assert.deepEqual((await sita.get('/api/departments/mine').expect(200)).body.items.map((item) => item.name), ['3PP']);
+    assert.deepEqual(
+      (await sita.get('/api/departments/mine').expect(200)).body.items.map((item) => item.name),
+      ['3PP'],
+    );
     await sita.get(`/api/departments/${other.id}`).expect(403);
 
     // The manager adds a second assistant manager: Sita stays, both sit under
@@ -1270,8 +1330,7 @@ describe('leave inside the organisation', () => {
 
     // The employee's request is Sita's to decide, not the other department's admin.
     const amitLeave = (await apply(amit, { from: '2031-03-03', to: '2031-03-03' }).expect(201)).body.leave;
-    const pendingFor = async (agent) =>
-      (await agent.get('/api/admin/leaves?status=pending').expect(200)).body.items.map((item) => item.id);
+    const pendingFor = async (agent) => (await agent.get('/api/admin/leaves?status=pending').expect(200)).body.items.map((item) => item.id);
     assert.deepEqual(await pendingFor(sita), [amitLeave.id]);
     assert.deepEqual(await pendingFor(oldAdmin), []);
     assert.deepEqual(await pendingFor(hr), [amitLeave.id]);
@@ -1317,16 +1376,16 @@ describe('registering on your own', () => {
 
   it('lets a manager register and organise their own departments, with HR sign-up closed', async () => {
     // HR cannot register for now.
-    await request(app)
-      .post('/api/join/owner')
-      .send({ name: 'Neha HR', email: 'hr@example.com', password: 'hr-pass-12345' })
-      .expect(403);
+    await request(app).post('/api/join/owner').send({ name: 'Neha HR', email: 'hr@example.com', password: 'hr-pass-12345' }).expect(403);
     assert.equal(await User.exists({ email: 'hr@example.com' }), null);
 
     // A manager registers with a new department and can sign in at once.
     const manager = { name: 'Ravi Kumar', email: 'ravi@example.com', department: 'Research', password: 'ravi-pass-12345' };
     await request(app).post('/api/join/manager').send(manager).expect(201);
-    await request(app).post('/api/join/manager').send({ ...manager, email: 'r2@example.com' }).expect(409);
+    await request(app)
+      .post('/api/join/manager')
+      .send({ ...manager, email: 'r2@example.com' })
+      .expect(409);
     const ravi = request.agent(app);
     const login = await ravi.post('/api/auth/login').send({ email: manager.email, password: manager.password }).expect(200);
     assert.equal(login.body.user.position, 'manager');
@@ -1412,9 +1471,15 @@ describe('employee IDs', () => {
     const owner = await organiser();
     const dept = (await owner.post('/api/org/departments').send({ name: 'Research' }).expect(201)).body.department;
 
-    const first = await owner.post('/api/org/people').send({ name: 'Asha Das', email: 'asha@example.com', department: dept.id }).expect(201);
+    const first = await owner
+      .post('/api/org/people')
+      .send({ name: 'Asha Das', email: 'asha@example.com', department: dept.id })
+      .expect(201);
     assert.equal(first.body.person.employeeId, 'CON-031');
-    const second = await owner.post('/api/org/people').send({ name: 'Bina Roy', email: 'bina@example.com', department: dept.id }).expect(201);
+    const second = await owner
+      .post('/api/org/people')
+      .send({ name: 'Bina Roy', email: 'bina@example.com', department: dept.id })
+      .expect(201);
     assert.equal(second.body.person.employeeId, 'CON-032');
   });
 });
@@ -1431,7 +1496,10 @@ describe('the department on the dashboard', () => {
 
     const { body } = await me.get('/api/me/summary?year=2031').expect(200);
     const team = [...body.upcoming, ...body.past].filter((entry) => entry.kind === 'team');
-    assert.deepEqual(team.map((entry) => entry.title), ['Colleague One']);
+    assert.deepEqual(
+      team.map((entry) => entry.title),
+      ['Colleague One'],
+    );
     assert.equal(team[0].status, 'pending');
     assert.ok(!JSON.stringify(team).includes('Private reason'));
   });
@@ -1443,7 +1511,7 @@ describe('people, positions and totals', () => {
     await Department.deleteMany({});
   });
 
-  it('lets people change their own email with their password, and admins change anyone\'s', async () => {
+  it("lets people change their own email with their password, and admins change anyone's", async () => {
     const person = await makeUser({ name: 'Mail Person', email: 'old.mail@example.com' });
     const agent = await signIn(person);
     await agent.patch('/api/me/profile').send({ email: 'new.mail@example.com' }).expect(400);
@@ -1459,7 +1527,7 @@ describe('people, positions and totals', () => {
     assert.equal((await User.findById(person.id)).email, 'third.mail@example.com');
   });
 
-  it('sends leave to the assistant manager the manager chose, and saves everyone\'s position', async () => {
+  it("sends leave to the assistant manager the manager chose, and saves everyone's position", async () => {
     const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Sales' });
     const salesAm = await makeUser({ role: 'admin', name: 'Sales AM', department: 'Sales' });
     const dataAm = await makeUser({ role: 'admin', name: 'Data AM', department: 'Data' });
@@ -1525,7 +1593,12 @@ describe('people, positions and totals', () => {
     const employee = await signIn(await makeUser({ department: 'Ops' }));
     await employee.post(`/api/departments/${ops.id}/people`).send({ name: 'No One', email: 'no.two@example.com' }).expect(403);
     // The manager adds one too.
-    await (await signIn(boss)).post(`/api/departments/${ops.id}/people`).send({ name: 'Ravi Das', email: 'ravi.das@example.com' }).expect(201);
+    await (
+      await signIn(boss)
+    )
+      .post(`/api/departments/${ops.id}/people`)
+      .send({ name: 'Ravi Das', email: 'ravi.das@example.com' })
+      .expect(201);
   });
 
   it('shows leave totals: every department for a manager, only their own for others', async () => {
@@ -1558,7 +1631,10 @@ describe('people, positions and totals', () => {
     assert.equal(all.canChooseDepartment, true);
     assert.deepEqual(all.departments, ['Data', 'Sales']);
     assert.equal(all.rowKind, 'department');
-    assert.equal(all.summary.people, all.rows.reduce((sum, row) => sum + row.people, 0));
+    assert.equal(
+      all.summary.people,
+      all.rows.reduce((sum, row) => sum + row.people, 0),
+    );
     const sales = (await manager.get('/api/team/totals?department=sales&month=3').expect(200)).body;
     assert.equal(sales.department, 'Sales');
     assert.equal(sales.monthName, 'March');
@@ -1750,7 +1826,10 @@ describe('everyone who registers is in the users collection', () => {
     assert.equal(await syncPendingUsers(), 1);
     assert.equal(await syncPendingUsers(), 0, 'safe to run again');
     const user = await User.findOne({ email: 'old@example.com' });
-    assert.deepEqual([user.approval, user.isActive, user.department, String((await JoinRequest.findById(old.id)).user)], ['pending', false, 'Ops', user.id]);
+    assert.deepEqual(
+      [user.approval, user.isActive, user.department, String((await JoinRequest.findById(old.id)).user)],
+      ['pending', false, 'Ops', user.id],
+    );
   });
 
   it('fills in every detail of people added by hand or before a field existed', async () => {
@@ -1760,16 +1839,39 @@ describe('everyone who registers is in the users collection', () => {
     await User.collection.insertOne({ name: 'Bare Person', email: 'bare@example.com', employeeId: 'CON-900', role: 'employee' });
     const bare = await User.findOne({ email: 'bare@example.com' });
     await JoinRequest.create({
-      department: ops._id, name: 'Bare Person', email: 'bare@example.com', phone: '9876543210',
-      designation: 'Analyst', status: 'approved', user: bare._id,
+      department: ops._id,
+      name: 'Bare Person',
+      email: 'bare@example.com',
+      phone: '9876543210',
+      designation: 'Analyst',
+      status: 'approved',
+      user: bare._id,
     });
     const kept = await makeUser({ name: 'Kept', designation: 'Lead', phone: '1112223334', department: 'Ops' });
     assert.ok((await completeUsers()) >= 1);
     const raw = await User.collection.findOne({ _id: bare._id });
-    for (const field of ['position', 'department', 'designation', 'phone', 'signatureHtml', 'avatarUrl', 'isActive', 'approval', 'hidden', 'reportsTo', 'leaveReportTo', 'teamLead', 'workFromHome', 'joinedOn']) {
+    for (const field of [
+      'position',
+      'department',
+      'designation',
+      'phone',
+      'signatureHtml',
+      'avatarUrl',
+      'isActive',
+      'approval',
+      'hidden',
+      'reportsTo',
+      'leaveReportTo',
+      'teamLead',
+      'workFromHome',
+      'joinedOn',
+    ]) {
       assert.ok(field in raw, `${field} is shown`);
     }
-    assert.deepEqual([raw.phone, raw.designation, raw.department, raw.approval, raw.isActive], ['9876543210', 'Analyst', 'Ops', 'approved', true]);
+    assert.deepEqual(
+      [raw.phone, raw.designation, raw.department, raw.approval, raw.isActive],
+      ['9876543210', 'Analyst', 'Ops', 'approved', true],
+    );
     // What was already there is left alone.
     const same = await User.collection.findOne({ _id: kept._id });
     assert.deepEqual([same.designation, same.phone], ['Lead', '1112223334']);
@@ -1817,7 +1919,10 @@ describe('work tracker', () => {
 
     // Wasim fills in his day; he cannot fill in Hema's, or set his own target.
     const wasim = await signIn(worker);
-    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Profiles', achieved: 112, overtime: 5 }).expect(200);
+    await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-03', task: 'Profiles', achieved: 112, overtime: 5 })
+      .expect(200);
     await wasim.put('/api/work/entries').send({ user: home.id, date: '2026-03-03', task: 'Profiles', achieved: 1 }).expect(403);
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Profiles', target: 1 }).expect(403);
     // An office worker can be given a second piece of work the same day.
@@ -1830,7 +1935,10 @@ describe('work tracker', () => {
       (entry) => entry.user === worker.id && entry.date === '2026-03-03' && entry.task === 'Profiles',
     );
     await wasim.delete(`/api/work/entries/${assigned.id}`).expect(403);
-    const { body: own } = await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-04', task: 'Self study', target: 10, achieved: 12 }).expect(200);
+    const { body: own } = await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-04', task: 'Self study', target: 10, achieved: 12 })
+      .expect(200);
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-04', task: 'Profiles', target: 999 }).expect(403);
     await wasim.delete(`/api/work/entries/${own.entry.id}`).expect(204);
     // Sundays are off.
@@ -1838,19 +1946,39 @@ describe('work tracker', () => {
 
     const sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     const day = (id) => sheet.entries.filter((entry) => entry.user === id && entry.date === '2026-03-03');
-    assert.deepEqual(day(worker.id).map((entry) => [entry.task, entry.target, entry.achieved]).sort(), [['News', 20, null], ['Profiles', 100, 112]]);
-    assert.deepEqual(day(home.id).map((entry) => [entry.task, entry.target]).sort(), [['Profiles', 100], ['Tagging', 80]]);
+    assert.deepEqual(
+      day(worker.id)
+        .map((entry) => [entry.task, entry.target, entry.achieved])
+        .sort(),
+      [
+        ['News', 20, null],
+        ['Profiles', 100, 112],
+      ],
+    );
+    assert.deepEqual(
+      day(home.id)
+        .map((entry) => [entry.task, entry.target])
+        .sort(),
+      [
+        ['Profiles', 100],
+        ['Tagging', 80],
+      ],
+    );
     // Everyone sees the sheet; only their own row is theirs to fill.
     const me = sheet.people.find((person) => person.id === worker.id);
     assert.deepEqual([me.canFill, me.canLead, sheet.people.find((person) => person.id === home.id).canFill], [true, false, false]);
     assert.equal(sheet.people[0].position, 'manager');
 
     // The export is the same sheet, with formulas.
-    const file = await wasim.get('/api/work/sheet.xlsx?month=2026-03').buffer(true).parse((res, done) => {
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
-      res.on('end', () => done(null, Buffer.concat(chunks)));
-    }).expect(200);
+    const file = await wasim
+      .get('/api/work/sheet.xlsx?month=2026-03')
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
     const { default: ExcelJS } = await import('exceljs');
     const book = new ExcelJS.Workbook();
     await book.xlsx.load(file.body);
@@ -1875,24 +2003,34 @@ describe('work tracker', () => {
     const report = 'Date 03.03.2026\nTask broken RSS\nTotal no. of URLs inspected 120\nNo. of Integrated/fixed RSS 46';
     const { body } = await wasim.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: report }).expect(201);
     // His lead answers; a colleague cannot comment on his day.
-    await tara.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: 'Good, finish the pending 24 tomorrow.' }).expect(201);
+    await tara
+      .post('/api/work/comments')
+      .send({ user: worker.id, date: '2026-03-03', text: 'Good, finish the pending 24 tomorrow.' })
+      .expect(201);
     const hema = await signIn(home);
     await hema.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: 'Hi' }).expect(403);
     await wasim.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: '   ' }).expect(400);
 
     const sheet = (await hema.get('/api/work/sheet?month=2026-03').expect(200)).body;
     const thread = sheet.comments.filter((comment) => comment.user === worker.id);
-    assert.deepEqual(thread.map((comment) => comment.author.name), ['Wasim Office', 'Tara Lead']);
+    assert.deepEqual(
+      thread.map((comment) => comment.author.name),
+      ['Wasim Office', 'Tara Lead'],
+    );
     assert.equal(thread[0].text, report);
 
     // Only whoever wrote it removes it.
     await tara.delete(`/api/work/comments/${body.comment.id}`).expect(403);
 
-    const file = await wasim.get('/api/work/sheet.xlsx?month=2026-03').buffer(true).parse((res, done) => {
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
-      res.on('end', () => done(null, Buffer.concat(chunks)));
-    }).expect(200);
+    const file = await wasim
+      .get('/api/work/sheet.xlsx?month=2026-03')
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
     const { default: ExcelJS } = await import('exceljs');
     const book = new ExcelJS.Workbook();
     await book.xlsx.load(file.body);
@@ -1939,9 +2077,20 @@ describe('work tracker: where and what came of it', () => {
 
     await tara
       .post('/api/work/targets')
-      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', task: 'Broken RSS', target: 120, sourceName: 'Broken RSS – March sheet', sourceUrl: 'https://docs.google.com/spreadsheets/d/abc' })
+      .send({
+        users: [worker.id],
+        from: '2026-03-03',
+        to: '2026-03-03',
+        task: 'Broken RSS',
+        target: 120,
+        sourceName: 'Broken RSS – March sheet',
+        sourceUrl: 'https://docs.google.com/spreadsheets/d/abc',
+      })
       .expect(200);
-    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', task: 'X', target: 1, sourceUrl: 'javascript:alert(1)' }).expect(400);
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', task: 'X', target: 1, sourceUrl: 'javascript:alert(1)' })
+      .expect(400);
     // The person cannot move their lead's work elsewhere.
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', sourceName: 'Mine' }).expect(403);
 
@@ -1950,22 +2099,62 @@ describe('work tracker: where and what came of it', () => {
       { label: 'Working fine', count: 22 },
       { label: 'Webpage issue', count: 49 },
     ];
-    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', achieved: 117, breakdown: counts }).expect(200);
+    await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', achieved: 117, breakdown: counts })
+      .expect(200);
     let sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     const entry = sheet.entries.find((item) => item.user === worker.id);
-    assert.deepEqual([entry.sourceName, entry.sourceUrl, entry.achieved], ['Broken RSS – March sheet', 'https://docs.google.com/spreadsheets/d/abc', 117]);
+    assert.deepEqual(
+      [entry.sourceName, entry.sourceUrl, entry.achieved],
+      ['Broken RSS – March sheet', 'https://docs.google.com/spreadsheets/d/abc', 117],
+    );
     assert.deepEqual(entry.breakdown, counts);
     let comments = sheet.comments.filter((item) => item.user === worker.id);
     assert.equal(comments.length, 1);
-    assert.equal(comments[0].text, 'Task Broken RSS\nTotal done 117\nFixed 46\nWorking fine 22\nWebpage issue 49');
+    const rule = '-'.repeat(28);
+    assert.equal(
+      comments[0].text,
+      ['Broken RSS:- 117', 'Fixed :- 46', 'Working fine :- 22', 'Webpage issue :- 49'].map((line) => `${line}\n${rule}`).join('\n'),
+    );
     assert.equal(comments[0].fromBreakdown, true);
 
     // Saving the breakdown again rewrites the same comment.
-    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', breakdown: [{ label: 'Fixed', count: 50 }] }).expect(200);
+    await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', breakdown: [{ label: 'Fixed', count: 50 }] })
+      .expect(200);
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     comments = sheet.comments.filter((item) => item.user === worker.id);
     assert.equal(comments.length, 1);
-    assert.match(comments[0].text, /Fixed 50$/);
+    assert.match(comments[0].text, /Fixed :- 50\n-{28}$/);
+
+    // Work done on a second sheet the same day joins the same comment.
+    const more = [
+      { label: 'Fixed', count: 46 },
+      { label: 'Integration Fixed', count: 2 },
+      { label: 'Highlight to tech team', count: 5 },
+    ];
+    await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', achieved: 53, breakdown: more })
+      .expect(200);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    comments = sheet.comments.filter((item) => item.user === worker.id);
+    assert.equal(comments.length, 1);
+    assert.equal(
+      comments[0].text,
+      [
+        'Broken RSS:- 117',
+        'Fixed :- 50',
+        'Sourcing Error Report:- 53',
+        'Fixed :- 46',
+        'Integration Fixed :- 2',
+        'Highlight to tech team :- 5',
+      ]
+        .map((line) => `${line}\n${rule}`)
+        .join('\n'),
+    );
 
     // The writer may edit their comment; nobody else may.
     await tara.patch(`/api/work/comments/${comments[0].id}`).send({ text: 'Not mine' }).expect(403);
@@ -1988,7 +2177,10 @@ describe('work tracker: removing set work', () => {
     await Department.create({ name: 'Ops', manager: manager._id, workTracker: true });
     const tara = await signIn(lead);
     const wasim = await signIn(worker);
-    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-02', to: '2026-03-07', task: 'Broken RSS', target: 100 }).expect(200);
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-02', to: '2026-03-07', task: 'Broken RSS', target: 100 })
+      .expect(200);
     const ids = (await tara.get('/api/work/sheet?month=2026-03').expect(200)).body.entries.map((entry) => entry.id);
     assert.equal(ids.length, 6);
     await wasim.post('/api/work/entries/remove').send({ ids }).expect(403);
@@ -1996,7 +2188,6 @@ describe('work tracker: removing set work', () => {
     assert.equal(await WorkEntry.countDocuments({ user: worker._id }), 0);
   });
 });
-
 
 describe('work tracker: work types, pieces of work, and who sees it', () => {
   beforeEach(async () => {
@@ -2060,10 +2251,22 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
       .expect(200);
     await tara
       .post('/api/work/targets')
-      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Sourcing', lines: [{ task: 'X', target: 1, sourceUrl: 'ftp://nope' }] })
+      .send({
+        users: [worker.id],
+        from: '2026-03-03',
+        to: '2026-03-03',
+        category: 'Sourcing',
+        lines: [{ task: 'X', target: 1, sourceUrl: 'ftp://nope' }],
+      })
       .expect(400);
-    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Broken RSS', lines: [{ target: 100 }] }).expect(200);
-    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Made up', lines: [{ target: 1 }] }).expect(400);
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Broken RSS', lines: [{ target: 100 }] })
+      .expect(200);
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Made up', lines: [{ target: 1 }] })
+      .expect(400);
     let sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     assert.deepEqual(sheet.entries.map((entry) => [entry.category, entry.task, entry.target]).sort(), [
       ['Broken RSS', 'Broken RSS', 100],
@@ -2072,11 +2275,28 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     ]);
 
     // Counts add up with each save.
-    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'Fixed', count: 40 }] }).expect(200);
-    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'fixed', count: 20 }, { label: 'Highlight to tech team', count: 5 }] }).expect(200);
+    await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'Fixed', count: 40 }] })
+      .expect(200);
+    await wasim
+      .put('/api/work/entries')
+      .send({
+        user: worker.id,
+        date: '2026-03-03',
+        task: 'Sourcing Error Report',
+        addBreakdown: [
+          { label: 'fixed', count: 20 },
+          { label: 'Highlight to tech team', count: 5 },
+        ],
+      })
+      .expect(200);
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     const piece = sheet.entries.find((entry) => entry.task === 'Sourcing Error Report');
-    assert.deepEqual(piece.breakdown, [{ label: 'Fixed', count: 60 }, { label: 'Highlight to tech team', count: 5 }]);
+    assert.deepEqual(piece.breakdown, [
+      { label: 'Fixed', count: 60 },
+      { label: 'Highlight to tech team', count: 5 },
+    ]);
     assert.equal(piece.sourceUrl, 'https://docs.google.com/spreadsheets/d/errors');
     assert.equal(sheet.entries.find((entry) => entry.task === 'New Integration Request').sourceUrl, '');
   });

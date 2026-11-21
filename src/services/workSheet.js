@@ -154,7 +154,7 @@ export async function sheetFor(viewer, { department, month }) {
       text: comment.text,
       createdAt: comment.createdAt,
       editedAt: comment.editedAt ?? null,
-      fromBreakdown: Boolean(comment.entry),
+      fromBreakdown: Boolean(comment.entry) || Boolean(comment.fromCounts),
       // Whoever wrote it may take it back.
       mine: comment.author ? comment.author.id === viewer.id : false,
     })),

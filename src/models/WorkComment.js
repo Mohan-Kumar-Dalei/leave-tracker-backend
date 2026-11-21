@@ -12,10 +12,12 @@ const workCommentSchema = new mongoose.Schema(
     user: { type: ObjectId, ref: 'User', required: true },
     date: { type: Date, required: true },
     author: { type: ObjectId, ref: 'User', required: true },
-    text: { type: String, required: true, trim: true, maxlength: 2000 },
-    // A comment written from the person's breakdown of a piece of work; saving
-    // the breakdown again rewrites it.
+    text: { type: String, required: true, trim: true, maxlength: 4000 },
+    // Older: a comment written from the breakdown of one piece of work.
     entry: { type: ObjectId, ref: 'WorkEntry', default: null },
+    // The comment written from the day's counts, all pieces of work in one;
+    // saving counts again rewrites it.
+    fromCounts: { type: Boolean, default: false },
     editedAt: { type: Date },
   },
   {
