@@ -144,7 +144,6 @@ router.post(
   },
 );
 
-// A new join link; the old one stops working.
 // Turns the work tracker on or off for the department's people.
 router.patch(
   '/:id/work-tracker',
@@ -157,6 +156,7 @@ router.patch(
   },
 );
 
+// A new join link; the old one stops working.
 router.post('/:id/join-link', validate({ params: idParams }), async (req, res) => {
   const department = await managed(req, req.valid.params.id);
   res.json({ joinLink: joinUrl(await joinCodeOf(department, { fresh: true })) });

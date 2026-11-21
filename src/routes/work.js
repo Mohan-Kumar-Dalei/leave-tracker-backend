@@ -161,12 +161,17 @@ async function typeNamed(name) {
 }
 
 // What the viewer may do for one person, worked out the same way the sheet does.
-async function rightsOver(viewer, personId, date) {
+// `sheets` keeps each department's month sheet for the rest of one request,
+// so setting work for many people loads it once, not once for each person.
+async function rightsOver(viewer, personId, date, sheets = new Map()) {
   const record = await User.findById(personId).select('department');
   const allowed = await departmentsFor(viewer);
   const department = record && allowed.find((name) => name.toLowerCase() === departmentOf(record).toLowerCase());
   if (!department) throw notFound('That person was not found.');
-  const sheet = await sheetFor(viewer, { department, month: toDayString(date).slice(0, 7) });
+  const month = toDayString(date).slice(0, 7);
+  const key = `${department.toLowerCase()}|${month}`;
+  if (!sheets.has(key)) sheets.set(key, sheetFor(viewer, { department, month }));
+  const sheet = await sheets.get(key);
   const person = sheet.people.find((item) => item.id === personId);
   if (!person) throw notFound('That person was not found.');
   return person;
@@ -178,9 +183,8 @@ const isOwn = (entry, id) => !entry.targetBy || String(entry.targetBy) === id;
 const isSunday = (date) => parseDay(date).getUTCDay() === 0;
 
 // Sets one piece of one person's work on one day. A lead sets the target (and
-// may correct the rest); the person fills in achieved and OT. Someone working
-// from home has one piece of work a day, so their day's entry is renamed
-// rather than a second one added.
+// may correct the rest); the person fills in achieved, OT and what came of it,
+// and may add work of their own.
 router.put(
   '/entries',
   validate({
@@ -263,9 +267,10 @@ router.put(
 router.post('/entries/remove', validate({ body: z.strictObject({ ids: z.array(objectId).min(1).max(3000) }) }), async (req, res) => {
   const entries = await WorkEntry.find({ _id: { $in: req.valid.body.ids } }).select('user date task');
   const rights = new Map();
+  const sheets = new Map();
   for (const entry of entries) {
     const key = `${entry.user}|${toDayString(entry.date).slice(0, 7)}`;
-    if (!rights.has(key)) rights.set(key, await rightsOver(req.user, String(entry.user), entry.date));
+    if (!rights.has(key)) rights.set(key, await rightsOver(req.user, String(entry.user), entry.date, sheets));
     if (!rights.get(key).canLead) throw forbidden(`You cannot remove ${rights.get(key).name}'s work.`);
   }
   const ids = entries.map((entry) => entry._id);
@@ -376,7 +381,8 @@ router.post(
     if ((end - start) / 86400000 > 62) throw badRequest('Set at most two months at a time.');
     if (from.slice(0, 7) !== to.slice(0, 7)) throw badRequest('Set one month at a time.');
 
-    const rights = await Promise.all(users.map((id) => rightsOver(req.user, id, start)));
+    const sheets = new Map();
+    const rights = await Promise.all(users.map((id) => rightsOver(req.user, id, start, sheets)));
     const refused = rights.filter((person) => !person.canLead);
     if (refused.length) throw forbidden(`You cannot set targets for ${refused.map((person) => person.name).join(', ')}.`);
 
