@@ -7,14 +7,25 @@ import Leave from '../models/Leave.js';
 import User from '../models/User.js';
 import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
+import WorkType, { workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
-import { departmentOf } from '../services/scope.js';
+import { departmentOf, rankOf } from '../services/scope.js';
 import { departmentsFor, sheetFor, withThreadedComments, workbookFor } from '../services/workSheet.js';
-import { badRequest, forbidden, notFound } from '../utils/http.js';
+import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
 
 const router = Router();
+
+// The work tracker is only for departments that turned it on.
+router.use(async (req, _res, next) => {
+  try {
+    if (!(await departmentsFor(req.user)).length) return next(forbidden('The work tracker is not turned on for your department.'));
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+});
 
 // The work tracker (see services/workSheet.js). Everyone in a department sees
 // its sheet, as they did in Google Sheets. A team lead sets targets for the
@@ -75,6 +86,43 @@ router.get('/sheet.xlsx', validate({ query: sheetQuery }), async (req, res) => {
   res.send(file);
 });
 
+// The kinds of work. Anyone reads them; an assistant manager or manager adds
+// and removes them (work already given keeps its kind's name).
+router.get('/types', async (_req, res) => {
+  res.json({ items: await workTypes() });
+});
+
+async function assertManagesTypes(user) {
+  if ((await rankOf(user)) < 1) throw forbidden('Only an assistant manager or manager changes the work types.');
+}
+
+router.post('/types', validate({ body: z.strictObject({ name: z.string().trim().min(2, 'Name the work').max(60) }) }), async (req, res) => {
+  await assertManagesTypes(req.user);
+  const existing = await WorkType.findOne({ name: req.valid.body.name }).collation({ locale: 'en', strength: 2 });
+  if (existing) throw conflict('That work type is already there.');
+  const last = await WorkType.findOne({}).sort({ order: -1 });
+  const type = await WorkType.create({ name: req.valid.body.name, order: (last?.order ?? 0) + 1, createdBy: req.user._id });
+  res.status(201).json({ type });
+  broadcastChange();
+});
+
+router.delete('/types/:id', validate({ params: idParams }), async (req, res) => {
+  await assertManagesTypes(req.user);
+  const type = await WorkType.findByIdAndDelete(req.valid.params.id);
+  if (!type) throw notFound('That work type was not found.');
+  res.status(204).end();
+  broadcastChange();
+});
+
+// The work type a name stands for, as it is written in the list.
+async function typeNamed(name) {
+  if (!name) return null;
+  await workTypes();
+  const type = await WorkType.findOne({ name }).collation({ locale: 'en', strength: 2 });
+  if (!type) throw badRequest(`"${name}" is not one of the work types. An assistant manager can add it.`);
+  return type.name;
+}
+
 // What the viewer may do for one person, worked out the same way the sheet does.
 async function rightsOver(viewer, personId, date) {
   const record = await User.findById(personId).select('department');
@@ -102,6 +150,7 @@ router.put(
     body: z.strictObject({
       user: objectId,
       date: day,
+      category: z.string().trim().max(60).optional(),
       task,
       target: count.optional(),
       achieved: count.nullable().optional(),
@@ -109,30 +158,45 @@ router.put(
       sourceName: sourceName.optional(),
       sourceUrl: sourceUrl.optional(),
       breakdown: breakdown.optional(),
+      // Counts to add to what came of it so far (each save adds more).
+      addBreakdown: breakdown.optional(),
     }),
   }),
   async (req, res) => {
-    const { user, date, task: work, target, achieved, overtime, breakdown: counts } = req.valid.body;
+    const { user, date, task: work, target, achieved, overtime, addBreakdown: more } = req.valid.body;
+    let counts = req.valid.body.breakdown;
     const { sourceName: where, sourceUrl: link } = req.valid.body;
     if (isSunday(date)) throw badRequest('Sunday is off: there is no target to set or fill.');
     const person = await rightsOver(req.user, user, parseDay(date));
     const settingTarget = target !== undefined;
-    const filling = achieved !== undefined || overtime !== undefined || counts !== undefined;
+    const filling = achieved !== undefined || overtime !== undefined || counts !== undefined || more !== undefined;
     if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
     if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
 
+    const kind = await typeNamed(req.valid.body.category);
     let entry = await WorkEntry.findOne({ user, date: parseDay(date), task: work });
-    // Working from home: their one piece of work that day, whatever it is called.
-    if (!entry && person.workFromHome) entry = await WorkEntry.findOne({ user, date: parseDay(date) });
     // Work with no target yet still counts (a target of 0 until a lead sets one).
-    if (!entry) entry = new WorkEntry({ user, date: parseDay(date), task: work });
+    if (!entry) entry = new WorkEntry({ user, date: parseDay(date), task: work, category: kind ?? '' });
+    // Added counts join what is there, label by label.
+    if (more !== undefined) {
+      const totals = new Map((entry.breakdown ?? []).map((line) => [line.label.toLowerCase(), { label: line.label, count: line.count }]));
+      for (const line of more) {
+        const key = line.label.trim().toLowerCase();
+        const was = totals.get(key);
+        totals.set(key, { label: was?.label ?? line.label.trim(), count: (was?.count ?? 0) + line.count });
+      }
+      counts = [...totals.values()];
+    }
     // A lead sets targets. Someone may also add work of their own with their
     // own target; work a lead assigned stays as the lead set it.
     const ownWork = user === req.user.id && isOwn(entry, req.user.id);
     if (settingTarget && !person.canLead && !ownWork) {
       throw forbidden('Only a team lead or someone above this person sets their target.');
     }
-    if (person.canLead || ownWork) entry.task = work;
+    if (person.canLead || ownWork) {
+      entry.task = work;
+      if (kind) entry.category = kind;
+    }
     if (settingTarget) {
       entry.target = target;
       entry.targetBy = req.user._id;
@@ -255,14 +319,24 @@ router.post(
       users: z.array(objectId).min(1).max(200),
       from: day,
       to: day,
-      task,
-      target: count,
+      category: z.string().trim().max(60).optional(),
+      // The pieces of the work, each with its target; or one task and target.
+      lines: z.array(z.strictObject({ task: task.optional().or(z.literal('')), target: count })).min(1).max(20).optional(),
+      task: task.optional(),
+      target: count.optional(),
       sourceName: sourceName.optional(),
       sourceUrl: sourceUrl.optional(),
     }),
   }),
   async (req, res) => {
-    const { users, from, to, task: work, target } = req.valid.body;
+    const { users, from, to } = req.valid.body;
+    const kind = await typeNamed(req.valid.body.category);
+    const given = req.valid.body.lines ?? (req.valid.body.task && req.valid.body.target !== undefined ? [{ task: req.valid.body.task, target: req.valid.body.target }] : []);
+    if (!given.length) throw badRequest('Give the work and its target.');
+    // A piece without a name is the kind of work itself.
+    const lines = given.map((line) => ({ task: line.task?.trim() || kind, target: line.target }));
+    if (lines.some((line) => !line.task)) throw badRequest('Name the work.');
+    if (new Set(lines.map((line) => line.task.toLowerCase())).size !== lines.length) throw badRequest('Each piece of work once.');
     const place = { sourceName: req.valid.body.sourceName ?? '', sourceUrl: req.valid.body.sourceUrl ?? '' };
     if (to < from) throw badRequest('The last day comes before the first.');
     const start = parseDay(from);
@@ -285,9 +359,13 @@ router.post(
       for (let date = start; date <= end; date = addDays(date, 1)) {
         const key = toDayString(date);
         if (date.getUTCDay() === 0 || holidays.has(key) || onLeave(person.id, date)) continue;
-        // Working from home means one piece of work a day: it replaces theirs.
-        const filter = person.workFromHome ? { user: person.id, date } : { user: person.id, date, task: work };
-        await WorkEntry.updateOne(filter, { $set: { task: work, target, targetBy: req.user._id, ...place }, $setOnInsert: { achieved: null, overtime: 0 } }, { upsert: true });
+        for (const line of lines) {
+          await WorkEntry.updateOne(
+            { user: person.id, date, task: line.task },
+            { $set: { task: line.task, category: kind ?? '', target: line.target, targetBy: req.user._id, ...place }, $setOnInsert: { achieved: null, overtime: 0 } },
+            { upsert: true },
+          );
+        }
         set += 1;
       }
     }

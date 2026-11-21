@@ -31,7 +31,18 @@ export async function positionOf(user) {
 
 // The user as the app receives it: their record plus their position.
 export async function withPosition(user) {
-  return { ...user.toJSON(), position: await positionOf(user) };
+  return { ...user.toJSON(), position: await positionOf(user), workTracker: await workTrackerFor(user) };
+}
+
+// Whether someone sees the work tracker: their department has it on (a
+// manager sees it for every department that has it on).
+export async function workTrackerFor(user) {
+  const on = await Department.find({ workTracker: true }).select('name');
+  if (!on.length) return false;
+  const scope = await scopeOf(user);
+  if (!scope) return true;
+  const names = new Set(on.map((department) => department.name.toLowerCase()));
+  return scope.some((name) => names.has(name.toLowerCase()));
 }
 
 // How senior someone is, for who may change whom: the owner (HR), then a

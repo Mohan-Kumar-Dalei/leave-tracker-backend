@@ -17,6 +17,9 @@ const departmentSchema = new mongoose.Schema(
     manager: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     admins: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     joinCode: { type: String, select: false },
+    // The work tracker is turned on per department, by its assistant manager
+    // (or manager); only then do its people see it.
+    workTracker: { type: Boolean, default: false },
   },
   { timestamps: true },
 );

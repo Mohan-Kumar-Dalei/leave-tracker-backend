@@ -1790,7 +1790,7 @@ describe('work tracker', () => {
     const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
     const home = await makeUser({ name: 'Hema Home', department: 'Ops', workFromHome: true, reportsTo: lead._id });
-    await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id] });
+    await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id], workTracker: true });
     return { manager, assistant, lead, worker, home };
   }
 
@@ -1822,7 +1822,7 @@ describe('work tracker', () => {
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Profiles', target: 1 }).expect(403);
     // An office worker can be given a second piece of work the same day.
     await tara.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'News', target: 20 }).expect(200);
-    // Working from home is one piece of work a day: a new one replaces it.
+    // Everyone works alike, at home or not: a second piece of work is added.
     await tara.put('/api/work/entries').send({ user: home.id, date: '2026-03-03', task: 'Tagging', target: 80 }).expect(200);
     // Work Tara assigned: Wasim cannot remove it. Work he adds himself (with
     // his own target) he may remove; once a lead sets its target, it is theirs.
@@ -1839,7 +1839,7 @@ describe('work tracker', () => {
     const sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     const day = (id) => sheet.entries.filter((entry) => entry.user === id && entry.date === '2026-03-03');
     assert.deepEqual(day(worker.id).map((entry) => [entry.task, entry.target, entry.achieved]).sort(), [['News', 20, null], ['Profiles', 100, 112]]);
-    assert.deepEqual(day(home.id).map((entry) => [entry.task, entry.target]), [['Tagging', 80]]);
+    assert.deepEqual(day(home.id).map((entry) => [entry.task, entry.target]).sort(), [['Profiles', 100], ['Tagging', 80]]);
     // Everyone sees the sheet; only their own row is theirs to fill.
     const me = sheet.people.find((person) => person.id === worker.id);
     assert.deepEqual([me.canFill, me.canLead, sheet.people.find((person) => person.id === home.id).canFill], [true, false, false]);
@@ -1943,7 +1943,7 @@ describe('work tracker: where and what came of it', () => {
     const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
-    await Department.create({ name: 'Ops', manager: manager._id });
+    await Department.create({ name: 'Ops', manager: manager._id, workTracker: true });
     const tara = await signIn(lead);
     const wasim = await signIn(worker);
 
@@ -1995,7 +1995,7 @@ describe('work tracker: removing set work', () => {
     const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
-    await Department.create({ name: 'Ops', manager: manager._id });
+    await Department.create({ name: 'Ops', manager: manager._id, workTracker: true });
     const tara = await signIn(lead);
     const wasim = await signIn(worker);
     await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-02', to: '2026-03-07', task: 'Broken RSS', target: 100 }).expect(200);
@@ -2004,5 +2004,75 @@ describe('work tracker: removing set work', () => {
     await wasim.post('/api/work/entries/remove').send({ ids }).expect(403);
     assert.equal((await tara.post('/api/work/entries/remove').send({ ids }).expect(200)).body.removed, 6);
     assert.equal(await WorkEntry.countDocuments({ user: worker._id }), 0);
+  });
+});
+
+
+describe('work tracker: work types, pieces of work, and who sees it', () => {
+  beforeEach(async () => {
+    const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
+    const { default: WorkType } = await import('../src/models/WorkType.js');
+    await Department.init();
+    await Promise.all([Department.deleteMany({}), WorkEntry.deleteMany({}), WorkType.deleteMany({})]);
+  });
+
+  it('is only for departments whose assistant manager turned it on', async () => {
+    const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
+    const assistant = await makeUser({ role: 'admin', name: 'Ops AM', department: 'Ops', designation: 'Assistant Manager' });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Ops' });
+    const ops = await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id] });
+    const other = await makeUser({ name: 'Sales Person', department: 'Sales' });
+    await Department.create({ name: 'Sales' });
+    const wasim = await signIn(worker);
+    const am = await signIn(assistant);
+    await wasim.get('/api/work/sheet').expect(403);
+    assert.equal((await wasim.get('/api/auth/me').expect(200)).body.user.workTracker, false);
+    // An employee cannot turn it on; the AM can.
+    await wasim.patch(`/api/departments/${ops.id}/work-tracker`).send({ on: true }).expect(403);
+    await am.patch(`/api/departments/${ops.id}/work-tracker`).send({ on: true }).expect(200);
+    assert.equal((await wasim.get('/api/auth/me').expect(200)).body.user.workTracker, true);
+    await wasim.get('/api/work/sheet').expect(200);
+    // Another department still does not see it.
+    const sales = await signIn(other);
+    await sales.get('/api/work/sheet').expect(403);
+  });
+
+  it('gives a kind of work with several pieces, each with its target, and adds up counts', async () => {
+    const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
+    const assistant = await makeUser({ role: 'admin', name: 'Ops AM', department: 'Ops', designation: 'Assistant Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', workFromHome: true });
+    await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id], workTracker: true });
+    const tara = await signIn(lead);
+    const am = await signIn(assistant);
+    const wasim = await signIn(worker);
+
+    // The usual three kinds are there; only an AM or manager adds more.
+    const types = (await tara.get('/api/work/types').expect(200)).body.items.map((type) => type.name);
+    assert.deepEqual(types, ['Broken RSS', 'New Integration', 'Sourcing']);
+    await tara.post('/api/work/types').send({ name: 'Snapshot' }).expect(403);
+    await am.post('/api/work/types').send({ name: 'Snapshot' }).expect(201);
+    await am.post('/api/work/types').send({ name: 'sourcing' }).expect(409);
+
+    // Sourcing with two pieces, each its own target; it does not overwrite.
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Sourcing', lines: [{ task: 'Sourcing Error Report', target: 70 }, { task: 'New Integration Request', target: 60 }] })
+      .expect(200);
+    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Broken RSS', lines: [{ target: 100 }] }).expect(200);
+    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Made up', lines: [{ target: 1 }] }).expect(400);
+    let sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    assert.deepEqual(sheet.entries.map((entry) => [entry.category, entry.task, entry.target]).sort(), [
+      ['Broken RSS', 'Broken RSS', 100],
+      ['Sourcing', 'New Integration Request', 60],
+      ['Sourcing', 'Sourcing Error Report', 70],
+    ]);
+
+    // Counts add up with each save.
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'Fixed', count: 40 }] }).expect(200);
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'fixed', count: 20 }, { label: 'Highlight to tech team', count: 5 }] }).expect(200);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    const piece = sheet.entries.find((entry) => entry.task === 'Sourcing Error Report');
+    assert.deepEqual(piece.breakdown, [{ label: 'Fixed', count: 60 }, { label: 'Highlight to tech team', count: 5 }]);
   });
 });

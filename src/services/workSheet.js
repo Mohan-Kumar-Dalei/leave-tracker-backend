@@ -8,6 +8,7 @@ import Leave from '../models/Leave.js';
 import User from '../models/User.js';
 import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
+import { workTypes } from '../models/WorkType.js';
 import { monthRange, toDayString, todayString } from '../utils/dates.js';
 import { memberFilter } from './departments.js';
 import { departmentOf, peopleIn, scopeOf } from './scope.js';
@@ -22,11 +23,12 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 // The departments someone can open the sheet for: their own, or every one
 // they run (a manager sees the whole company).
+// Only departments with the work tracker turned on count.
 export async function departmentsFor(user) {
+  const on = (await Department.find({ workTracker: true }).sort({ name: 1 }).select('name')).map((department) => department.name);
   const scope = await scopeOf(user);
-  if (scope) return scope;
-  const names = await Department.find({}).sort({ name: 1 }).distinct('name');
-  return names.includes(env.DEFAULT_DEPARTMENT) ? names : [env.DEFAULT_DEPARTMENT, ...names];
+  if (!scope) return on;
+  return on.filter((name) => scope.some((mine) => mine.toLowerCase() === name.toLowerCase()));
 }
 
 // How senior someone is, as scope.js counts it, but for many people at once:
@@ -159,7 +161,10 @@ export async function sheetFor(viewer, { department, month }) {
       mine: comment.author ? comment.author.id === viewer.id : false,
     })),
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
+    types: (await workTypes()).map((type) => ({ id: type.id, name: type.name })),
     canLead: viewerIsLead,
+    // Assistant managers and managers add and remove work types.
+    canManageTypes: viewerRank >= 1,
   };
 }
 

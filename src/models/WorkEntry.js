@@ -12,6 +12,9 @@ const workEntrySchema = new mongoose.Schema(
   {
     user: { type: ObjectId, ref: 'User', required: true },
     date: { type: Date, required: true },
+    // The kind of work (a work type: Sourcing...) and the piece of it
+    // ("Sourcing Error Report"); without a piece, task is the kind's name.
+    category: { type: String, trim: true, maxlength: 60, default: '' },
     task: { type: String, required: true, trim: true, maxlength: 60 },
     target: { type: Number, min: 0, max: 100000, default: 0 },
     // Empty until the person fills it in, so "not filled" differs from "0".

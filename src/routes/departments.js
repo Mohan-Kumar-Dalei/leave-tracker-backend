@@ -92,6 +92,7 @@ router.get('/:id', validate({ params: idParams }), async (req, res) => {
       name: department.name,
       location: department.location,
       managerName: department.managerName,
+      workTracker: Boolean(department.workTracker),
     },
     you: { canChooseAssistant, canInviteAssistant: canChooseAssistant && !lead },
     assistantInvite: invited ? { name: invited.name, email: invited.email } : null,
@@ -144,6 +145,18 @@ router.post(
 );
 
 // A new join link; the old one stops working.
+// Turns the work tracker on or off for the department's people.
+router.patch(
+  '/:id/work-tracker',
+  validate({ params: idParams, body: z.strictObject({ on: z.boolean() }) }),
+  async (req, res) => {
+    const department = await managed(req, req.valid.params.id);
+    department.workTracker = req.valid.body.on;
+    await department.save();
+    res.json({ workTracker: department.workTracker });
+  },
+);
+
 router.post('/:id/join-link', validate({ params: idParams }), async (req, res) => {
   const department = await managed(req, req.valid.params.id);
   res.json({ joinLink: joinUrl(await joinCodeOf(department, { fresh: true })) });
