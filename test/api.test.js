@@ -2036,14 +2036,16 @@ describe('work tracker', () => {
     await book.xlsx.load(file.body);
     const ws = book.worksheets[0];
     const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === 'Wasim Office');
-    // As one plain note on the day's achieved cell: each comment with who
-    // wrote it and when, the worker's first and the lead's answer after it.
-    // (The Apps Script in docs/google-sheets makes these real comments.)
+    // As one plain note on the day's achieved cell: just what was written,
+    // no name or time, the worker's first and the lead's answer after a line
+    // of "=". (The Apps Script in docs/google-sheets makes these real comments.)
     const note = ws.getCell(row + 1, 5).note;
     const text = typeof note === 'string' ? note : note.texts.map((part) => part.text).join('');
-    assert.match(text, /^Wasim Office \([^)]+\):\n[^]*Total no\. of URLs inspected 120/);
-    assert.match(text, /\n\nTara Lead \([^)]+\):\n/);
-    assert.ok(text.indexOf('Wasim Office (') < text.indexOf('Tara Lead ('));
+    const [first, answer, ...rest] = text.split('\n==========\n');
+    assert.match(first, /^Date 03\.03\.2026\nTask broken RSS\nTotal no\. of URLs inspected 120/);
+    assert.equal(answer, 'Good, finish the pending 24 tomorrow.');
+    assert.equal(rest.length, 0);
+    assert.doesNotMatch(text, /Wasim Office|Tara Lead/);
 
     await wasim.delete(`/api/work/comments/${body.comment.id}`).expect(204);
     assert.equal(await WorkComment.countDocuments({ user: worker._id }), 1);

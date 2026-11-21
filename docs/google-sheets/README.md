@@ -40,8 +40,8 @@ of them then runs it as themselves.
 
 ## Good to know
 
-- Comments carry the name of whoever runs it; each keeps its
-  "Name (when):" line, so it is clear who said what.
+- Comments carry the name of whoever runs it. The text is just what was
+  written; when a day has two, the second becomes a reply.
 - Each cell with a comment gets a "warning only" protected range named
   `comment-anchor`. It blocks nobody: editing that cell shows a warning that
   can be dismissed. Do not remove these ranges, or the comments come off

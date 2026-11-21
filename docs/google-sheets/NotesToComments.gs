@@ -3,18 +3,19 @@
  * the kind Ctrl+Alt+M makes, each on its own cell.
  *
  * The work tracker's "Export sheet" puts each day's comments on the achieved
- * cell as a plain note:
+ * cell as a plain note, just as they were written. When a day has more than
+ * one, a line of "=" keeps them apart:
  *
- *   Mohan Kumar Dalei (21 Nov, 19:39):
- *   Task Sourcing
- *   Fixed 60
- *
- *   Aswini Kumar Sahoo (21 Nov, 20:05):
+ *   Sourcing Error Report:- 53
+ *   ----------------------------
+ *   Fixed :- 46
+ *   ----------------------------
+ *   ==========
  *   Good, keep it up
  *
  * This script makes the first one a comment and the ones after it replies to
- * it, then takes the note off the cell. Comments carry the name of whoever
- * runs the script, so each keeps its "Name (when):" line.
+ * it, then takes the note off the cell. Older exports started each one with
+ * a "Name (21 Nov, 19:39):" line; that line is dropped.
  *
  * How a comment is tied to a cell: Google Sheets does not take "C5" as a
  * comment's place. It takes the id of a range inside the sheet, and the
@@ -37,8 +38,10 @@
 const ANCHOR = 'comment-anchor';
 const CHUNK = 40; // cells per Sheets API call
 const MAX_MS = 5 * 60 * 1000; // Apps Script stops a run at 6 minutes
-// "Name (21 Nov, 19:39):", the line each comment in a note starts with.
+// "Name (21 Nov, 19:39):", the line each comment started with in older exports.
 const HEADER = /^.+ \(\d{1,2} [A-Za-z]{3},? \d{1,2}:\d{2}\):$/;
+// A line of "=" between two comments on the same day.
+const BREAK = /^={5,}$/;
 
 function onOpen() {
   SpreadsheetApp.getUi()
@@ -189,20 +192,23 @@ function convertTab_(tab, started, failed) {
   return { done, left: 0 };
 }
 
-// A note split into its comments: a new one starts at each "Name (when):"
-// line that follows a blank line. A note written by hand is one comment.
+// A note split into its comments: a new one starts after a line of "=",
+// or (older exports) at a "Name (when):" line after a blank line, and that
+// line is left out. A note written by hand is one comment.
 function partsOf_(note) {
   const parts = [];
   let current = [];
+  const close = () => {
+    const text = current.join('\n').trim();
+    if (text) parts.push(text);
+    current = [];
+  };
   const lines = String(note).replace(/\r\n/g, '\n').split('\n');
   lines.forEach((line, index) => {
-    const starts = HEADER.test(line.trim()) && (index === 0 || lines[index - 1].trim() === '');
-    if (starts && current.length) {
-      parts.push(current.join('\n').trim());
-      current = [];
-    }
+    if (BREAK.test(line.trim())) return close();
+    if (HEADER.test(line.trim()) && (index === 0 || lines[index - 1].trim() === '')) return close();
     current.push(line);
   });
-  if (current.length) parts.push(current.join('\n').trim());
-  return parts.filter(Boolean);
+  close();
+  return parts;
 }

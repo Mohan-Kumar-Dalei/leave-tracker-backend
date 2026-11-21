@@ -106,7 +106,10 @@ export async function sheetFor(viewer, { department, month }) {
   // up to this month (a new month gets its tab by itself), newest first, with
   // how many comments each has.
   const thisMonth = todayString(env.TIMEZONE).slice(0, 7);
-  const [first] = await WorkEntry.find({ user: { $in: ids } }).sort({ date: 1 }).limit(1).select('date');
+  const [first] = await WorkEntry.find({ user: { $in: ids } })
+    .sort({ date: 1 })
+    .limit(1)
+    .select('date');
   const counts = await WorkComment.aggregate([
     { $match: { user: { $in: ids } } },
     { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date' } }, n: { $sum: 1 } } },
@@ -115,7 +118,7 @@ export async function sheetFor(viewer, { department, month }) {
   const months = [];
   const earliest = [first ? toDayString(first.date).slice(0, 7) : thisMonth, month].sort()[0];
   const latest = [thisMonth, month].sort().at(-1);
-  for (let at = latest; at >= earliest; ) {
+  for (let at = latest; at >= earliest;) {
     months.push({ month: at, comments: commentsIn[at] ?? 0 });
     const [y, m] = at.split('-').map(Number);
     at = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
@@ -123,7 +126,9 @@ export async function sheetFor(viewer, { department, month }) {
 
   // Who set the targets, by name (a lead may be outside this department).
   const setters = [...new Set(entries.map((entry) => String(entry.targetBy ?? '')).filter(Boolean))];
-  const assigners = Object.fromEntries((await User.find({ _id: { $in: setters } }).select('name')).map((person) => [person.id, person.name]));
+  const assigners = Object.fromEntries(
+    (await User.find({ _id: { $in: setters } }).select('name')).map((person) => [person.id, person.name]),
+  );
   const holidayOn = Object.fromEntries(holidays.map((holiday) => [toDayString(holiday.date), holiday.name]));
 
   return {
@@ -182,20 +187,16 @@ export function dailyTotals(entries) {
   return totals;
 }
 
-// Each day's comments as one note: who wrote it and when, then the text.
+// Each day's comments as one note: the text of each, nothing added. When a
+// day has more than one (a lead's answer, say), a line of "=" keeps them
+// apart, and the Apps Script in docs/google-sheets makes the later ones
+// replies.
+export const NOTE_BREAK = '='.repeat(10);
 export function notesOf(comments) {
   const notes = {};
   for (const comment of comments) {
     const key = `${comment.user}|${comment.date}`;
-    const when = new Date(comment.createdAt).toLocaleString('en-GB', {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: env.TIMEZONE,
-    });
-    const part = `${comment.author.name} (${when}):\n${comment.text}`;
-    notes[key] = notes[key] ? `${notes[key]}\n\n${part}` : part;
+    notes[key] = notes[key] ? `${notes[key]}\n${NOTE_BREAK}\n${comment.text}` : comment.text;
   }
   return notes;
 }
