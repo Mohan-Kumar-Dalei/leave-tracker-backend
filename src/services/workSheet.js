@@ -4,6 +4,7 @@ import Department from '../models/Department.js';
 import Holiday from '../models/Holiday.js';
 import Leave from '../models/Leave.js';
 import User from '../models/User.js';
+import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
 import { monthRange, toDayString } from '../utils/dates.js';
 import { memberFilter } from './departments.js';
@@ -77,10 +78,13 @@ export async function sheetFor(viewer, { department, month }) {
     .sort((a, b) => b.rank - a.rank || Number(b.lead) - Number(a.lead) || a.person.employeeId.localeCompare(b.person.employeeId));
 
   const ids = people.map((person) => person._id);
-  const [entries, holidays, leaves] = await Promise.all([
+  const [entries, holidays, leaves, comments] = await Promise.all([
     WorkEntry.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).sort({ date: 1, task: 1 }),
     Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('name date'),
     Leave.find({ user: { $in: ids }, status: 'approved', from: { $lte: end }, to: { $gte: start } }).select('user from to session'),
+    WorkComment.find({ user: { $in: ids }, date: { $gte: start, $lte: end } })
+      .sort({ createdAt: 1 })
+      .populate('author', 'name'),
   ]);
 
   // Days someone is on approved leave (a half day is marked as half).
@@ -112,6 +116,16 @@ export async function sheetFor(viewer, { department, month }) {
       away: away[person.id] ?? {},
     })),
     entries,
+    comments: comments.map((comment) => ({
+      id: comment.id,
+      user: String(comment.user),
+      date: toDayString(comment.date),
+      author: comment.author ? { id: comment.author.id, name: comment.author.name } : { id: null, name: 'Someone' },
+      text: comment.text,
+      createdAt: comment.createdAt,
+      // Whoever wrote it may take it back.
+      mine: comment.author ? comment.author.id === viewer.id : false,
+    })),
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
     canLead: viewerIsLead,
   };
@@ -131,6 +145,24 @@ export function dailyTotals(entries) {
     }
   }
   return totals;
+}
+
+// Each day's comments as one note: who wrote it and when, then the text.
+export function notesOf(comments) {
+  const notes = {};
+  for (const comment of comments) {
+    const key = `${comment.user}|${comment.date}`;
+    const when = new Date(comment.createdAt).toLocaleString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: env.TIMEZONE,
+    });
+    const part = `${comment.author.name} (${when}):\n${comment.text}`;
+    notes[key] = notes[key] ? `${notes[key]}\n\n${part}` : part;
+  }
+  return notes;
 }
 
 // The colours of the old sheet.
@@ -170,6 +202,7 @@ export async function workbookFor(sheet) {
   const last = first + sheet.days.length - 1;
   const lastCol = column(last);
   const totals = dailyTotals(sheet.entries);
+  const notes = notesOf(sheet.comments ?? []);
 
   ws.getColumn(1).width = 19.13;
   ws.getColumn(2).width = 9.13;
@@ -269,6 +302,10 @@ export async function workbookFor(sheet) {
       }
       const achieved = ws.getCell(top + 1, first + i);
       if (total?.filled) achieved.value = total.achieved;
+      // Comments on the day travel as the cell's note, which Google Sheets
+      // and Excel both open when you point at the cell.
+      const said = notes[`${person.id}|${day.date}`];
+      if (said) achieved.note = said;
       paint(achieved, FILL.achieved, { align: 'center' });
       const overtime = ws.getCell(top + 2, first + i);
       if (total?.overtime) overtime.value = total.overtime;

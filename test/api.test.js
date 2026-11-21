@@ -1851,6 +1851,48 @@ describe('work tracker', () => {
     assert.ok([...Array(ws.rowCount).keys()].some((i) => ws.getCell(i + 1, 1).value === 'Hema Home (WFH)'));
   });
 
+  it('keeps comments on a day, like cell comments, and exports them as notes', async () => {
+    const { default: WorkComment } = await import('../src/models/WorkComment.js');
+    await WorkComment.deleteMany({});
+    const { lead, worker, home } = await crew();
+    const wasim = await signIn(worker);
+    const tara = await signIn(lead);
+    const report = 'Date 03.03.2026\nTask broken RSS\nTotal no. of URLs inspected 120\nNo. of Integrated/fixed RSS 46';
+    const { body } = await wasim.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: report }).expect(201);
+    // His lead answers; a colleague cannot comment on his day.
+    await tara.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: 'Good, finish the pending 24 tomorrow.' }).expect(201);
+    const hema = await signIn(home);
+    await hema.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: 'Hi' }).expect(403);
+    await wasim.post('/api/work/comments').send({ user: worker.id, date: '2026-03-03', text: '   ' }).expect(400);
+
+    const sheet = (await hema.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    const thread = sheet.comments.filter((comment) => comment.user === worker.id);
+    assert.deepEqual(thread.map((comment) => comment.author.name), ['Wasim Office', 'Tara Lead']);
+    assert.equal(thread[0].text, report);
+
+    // Only whoever wrote it removes it.
+    await tara.delete(`/api/work/comments/${body.comment.id}`).expect(403);
+
+    const file = await wasim.get('/api/work/sheet.xlsx?month=2026-03').buffer(true).parse((res, done) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => done(null, Buffer.concat(chunks)));
+    }).expect(200);
+    const { default: ExcelJS } = await import('exceljs');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(file.body);
+    const ws = book.worksheets[0];
+    const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === 'Wasim Office');
+    const note = ws.getCell(row + 1, 5).note;
+    const text = typeof note === 'string' ? note : note.texts.map((part) => part.text).join('');
+    assert.match(text, /Wasim Office \(/);
+    assert.match(text, /Total no\. of URLs inspected 120/);
+    assert.match(text, /Tara Lead \(.*\):\nGood, finish/s);
+
+    await wasim.delete(`/api/work/comments/${body.comment.id}`).expect(204);
+    assert.equal(await WorkComment.countDocuments({ user: worker._id }), 1);
+  });
+
   it('keeps each department to itself, and no filling in days ahead', async () => {
     const { worker } = await crew();
     const other = await makeUser({ name: 'Elsewhere', department: 'Sales' });

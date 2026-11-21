@@ -5,6 +5,7 @@ import { validate } from '../middleware/validate.js';
 import Holiday from '../models/Holiday.js';
 import Leave from '../models/Leave.js';
 import User from '../models/User.js';
+import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
 import { broadcastChange } from '../services/notify.js';
 import { departmentOf } from '../services/scope.js';
@@ -123,6 +124,31 @@ router.delete('/entries/:id', validate({ params: idParams }), async (req, res) =
   const person = await rightsOver(req.user, String(entry.user), entry.date);
   if (!person.canLead) throw forbidden('Only a team lead or someone above this person removes their work.');
   await entry.deleteOne();
+  res.status(204).end();
+  broadcastChange();
+});
+
+// Comments on a day, like the ones people left on a cell in the Google Sheet
+// (Ctrl+Alt+M): the person writes what they did, their team lead (or anyone
+// above them) can answer. Whoever wrote a comment may remove it.
+router.post(
+  '/comments',
+  validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().min(1, 'Write the comment.').max(2000) }) }),
+  async (req, res) => {
+    const { user, date, text } = req.valid.body;
+    const person = await rightsOver(req.user, user, parseDay(date));
+    if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
+    const comment = await WorkComment.create({ user, date: parseDay(date), author: req.user._id, text });
+    res.status(201).json({ comment });
+    broadcastChange();
+  },
+);
+
+router.delete('/comments/:id', validate({ params: idParams }), async (req, res) => {
+  const comment = await WorkComment.findById(req.valid.params.id);
+  if (!comment) throw notFound('That comment was not found.');
+  if (String(comment.author) !== req.user.id) throw forbidden('Only whoever wrote a comment removes it.');
+  await comment.deleteOne();
   res.status(204).end();
   broadcastChange();
 });
