@@ -10,7 +10,7 @@ import WorkEntry from '../models/WorkEntry.js';
 import WorkType, { workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
 import { departmentOf, rankOf } from '../services/scope.js';
-import { departmentsFor, sheetFor, withThreadedComments, workbookFor } from '../services/workSheet.js';
+import { departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
@@ -82,8 +82,7 @@ router.get('/sheet.xlsx', validate({ query: sheetQuery }), async (req, res) => {
   const name = `Work-tracker-${sheet.department.replace(/[^A-Za-z0-9]+/g, '-')}-${sheet.month}.xlsx`;
   res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.set('Content-Disposition', `attachment; filename="${name}"`);
-  const file = await withThreadedComments(await workbook.xlsx.writeBuffer(), workbook.threads ?? []);
-  res.send(file);
+  res.send(Buffer.from(await workbook.xlsx.writeBuffer()));
 });
 
 // The kinds of work. Anyone reads them; an assistant manager or manager adds

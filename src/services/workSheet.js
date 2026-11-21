@@ -1,6 +1,4 @@
-import { randomUUID } from 'node:crypto';
 import ExcelJS from 'exceljs';
-import JSZip from 'jszip';
 import env from '../config/env.js';
 import Department from '../models/Department.js';
 import Holiday from '../models/Holiday.js';
@@ -240,8 +238,6 @@ export async function workbookFor(sheet) {
   const lastCol = column(last);
   const totals = dailyTotals(sheet.entries);
   const notes = notesOf(sheet.comments ?? []);
-  const threads = [];
-  workbook.threads = threads;
 
   ws.getColumn(1).width = 19.13;
   ws.getColumn(2).width = 9.13;
@@ -341,11 +337,11 @@ export async function workbookFor(sheet) {
       }
       const achieved = ws.getCell(top + 1, first + i);
       if (total?.filled) achieved.value = total.achieved;
-      // Comments on the day go on this cell (see threadedComments below).
+      // Comments on the day go on this cell as a plain note: who wrote it and
+      // when, then the text. In Google Sheets the Apps Script in
+      // docs/google-sheets turns these notes into real comments.
       const said = notes[`${person.id}|${day.date}`];
-      if (said) {
-        threads.push({ ref: achieved.address, comments: (sheet.comments ?? []).filter((item) => item.user === person.id && item.date === day.date) });
-      }
+      if (said) achieved.note = said;
       paint(achieved, FILL.achieved, { align: 'center' });
       const overtime = ws.getCell(top + 2, first + i);
       if (total?.overtime) overtime.value = total.overtime;
@@ -374,75 +370,4 @@ export async function workbookFor(sheet) {
   });
 
   return workbook;
-}
-
-// Comments as Excel's threaded comments (the kind Excel 365 makes), added to
-// the file exceljs wrote. Google Sheets turns these into its own comments when
-// the file is imported (the ones Ctrl+Alt+M makes, marked "From imported
-// document"), with each person's name. No plain note goes with them: Google
-// Sheets would import that too, as a second copy with Excel's own words in it.
-const xml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const guid = () => `{${randomUUID().toUpperCase()}}`;
-const stamp = (value) => new Date(value).toISOString().replace('Z', '').replace(/\.(\d{2})\d$/, '.$1');
-
-export async function withThreadedComments(buffer, threads) {
-  if (!threads.length) return buffer;
-  const zip = await JSZip.loadAsync(buffer);
-  const ns = 'xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments" xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
-
-  const people = new Map();
-  const personOf = (name) => {
-    if (!people.has(name)) people.set(name, guid());
-    return people.get(name);
-  };
-  const threaded = [];
-  for (const thread of threads) {
-    let parent = null;
-    for (const comment of thread.comments) {
-      const id = guid();
-      threaded.push(
-        `<threadedComment ref="${thread.ref}" dT="${stamp(comment.createdAt)}" personId="${personOf(comment.author.name)}" id="${id}"${
-          parent ? ` parentId="${parent}"` : ''
-        }><text>${xml(comment.text)}</text></threadedComment>`,
-      );
-      parent ??= id;
-    }
-  }
-
-  zip.file('xl/threadedComments/threadedComment1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<ThreadedComments ${ns}>${threaded.join('')}</ThreadedComments>`);
-  zip.file(
-    'xl/persons/person.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<personList ${ns}>${[...people]
-      .map(([name, id]) => `<person displayName="${xml(name)}" id="${id}" userId="${xml(name)}" providerId="None"/>`)
-      .join('')}</personList>`,
-  );
-
-  const types = await zip.file('[Content_Types].xml').async('string');
-  zip.file(
-    '[Content_Types].xml',
-    types.replace(
-      '</Types>',
-      '<Override PartName="/xl/threadedComments/threadedComment1.xml" ContentType="application/vnd.ms-excel.threadedcomments+xml"/>' +
-        '<Override PartName="/xl/persons/person.xml" ContentType="application/vnd.ms-excel.person+xml"/></Types>',
-    ),
-  );
-  const bookRels = await zip.file('xl/_rels/workbook.xml.rels').async('string');
-  zip.file(
-    'xl/_rels/workbook.xml.rels',
-    bookRels.replace(
-      '</Relationships>',
-      '<Relationship Id="rIdPersons1" Type="http://schemas.microsoft.com/office/2017/10/relationships/person" Target="persons/person.xml"/></Relationships>',
-    ),
-  );
-  const sheetRelsPath = 'xl/worksheets/_rels/sheet1.xml.rels';
-  const sheetRels = (await zip.file(sheetRelsPath)?.async('string')) ??
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
-  zip.file(
-    sheetRelsPath,
-    sheetRels.replace(
-      '</Relationships>',
-      '<Relationship Id="rIdThreaded1" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/></Relationships>',
-    ),
-  );
-  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
