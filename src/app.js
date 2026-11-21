@@ -16,6 +16,7 @@ import leaveRoutes from './routes/leaves.js';
 import meRoutes from './routes/me.js';
 import notificationRoutes from './routes/notifications.js';
 import departmentRoutes from './routes/departments.js';
+import workRoutes from './routes/work.js';
 import joinRoutes from './routes/join.js';
 import orgRoutes from './routes/org.js';
 import teamRoutes from './routes/team.js';
@@ -79,6 +80,7 @@ export function createApp() {
   app.use('/api/admin', requireAuth, requireAdmin, adminRoutes);
   app.use('/api/org', requireAuth, requireOrganiser, orgRoutes);
   app.use('/api/departments', requireAuth, departmentRoutes);
+  app.use('/api/work', requireAuth, workRoutes);
   // Invitations and join links are opened before anyone has an account.
   app.use('/api/join', joinRoutes);
   app.use('/api', requireAuth, catalogRoutes);

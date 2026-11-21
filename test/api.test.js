@@ -1776,3 +1776,87 @@ describe('everyone who registers is in the users collection', () => {
     assert.equal(await completeUsers(), 0, 'safe to run again');
   });
 });
+
+describe('work tracker', () => {
+  beforeEach(async () => {
+    const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
+    await Department.init();
+    await Promise.all([Department.deleteMany({}), WorkEntry.deleteMany({})]);
+  });
+
+  async function crew() {
+    const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
+    const assistant = await makeUser({ role: 'admin', name: 'Ops AM', department: 'Ops', designation: 'Assistant Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
+    const home = await makeUser({ name: 'Hema Home', department: 'Ops', workFromHome: true, reportsTo: lead._id });
+    await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id] });
+    return { manager, assistant, lead, worker, home };
+  }
+
+  it('lets leads set targets and people fill in their own work, and shows the difference', async () => {
+    const { assistant, lead, worker, home } = await crew();
+    const tara = await signIn(lead);
+    // 2 to 7 March 2026 (a month gone by, so the work can be filled in): six days.
+    const { body } = await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id, home.id], from: '2026-03-02', to: '2026-03-07', task: 'Profiles', target: 100 })
+      .expect(200);
+    assert.equal(body.set, 12);
+    // A lead cannot set their own target, or the AM's; the AM sets the lead's.
+    await tara.put('/api/work/entries').send({ user: lead.id, date: '2026-03-03', task: 'Profiles', target: 50 }).expect(403);
+    await tara.put('/api/work/entries').send({ user: assistant.id, date: '2026-03-03', task: 'Profiles', target: 50 }).expect(403);
+    const am = await signIn(assistant);
+    await am.put('/api/work/entries').send({ user: lead.id, date: '2026-03-03', task: 'Review', target: 50 }).expect(200);
+
+    // Wasim fills in his day; he cannot fill in Hema's, or set his own target.
+    const wasim = await signIn(worker);
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Profiles', achieved: 112, overtime: 5 }).expect(200);
+    await wasim.put('/api/work/entries').send({ user: home.id, date: '2026-03-03', task: 'Profiles', achieved: 1 }).expect(403);
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Profiles', target: 1 }).expect(403);
+    // An office worker can be given a second piece of work the same day.
+    await tara.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'News', target: 20 }).expect(200);
+    // Working from home is one piece of work a day: a new one replaces it.
+    await tara.put('/api/work/entries').send({ user: home.id, date: '2026-03-03', task: 'Tagging', target: 80 }).expect(200);
+    // Sundays are off.
+    await tara.put('/api/work/entries').send({ user: worker.id, date: '2026-03-08', task: 'Profiles', target: 1 }).expect(400);
+
+    const sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    const day = (id) => sheet.entries.filter((entry) => entry.user === id && entry.date === '2026-03-03');
+    assert.deepEqual(day(worker.id).map((entry) => [entry.task, entry.target, entry.achieved]).sort(), [['News', 20, null], ['Profiles', 100, 112]]);
+    assert.deepEqual(day(home.id).map((entry) => [entry.task, entry.target]), [['Tagging', 80]]);
+    // Everyone sees the sheet; only their own row is theirs to fill.
+    const me = sheet.people.find((person) => person.id === worker.id);
+    assert.deepEqual([me.canFill, me.canLead, sheet.people.find((person) => person.id === home.id).canFill], [true, false, false]);
+    assert.equal(sheet.people[0].position, 'manager');
+
+    // The export is the same sheet, with formulas.
+    const file = await wasim.get('/api/work/sheet.xlsx?month=2026-03').buffer(true).parse((res, done) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => done(null, Buffer.concat(chunks)));
+    }).expect(200);
+    const { default: ExcelJS } = await import('exceljs');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(file.body);
+    const ws = book.worksheets[0];
+    assert.equal(ws.getCell('B1').value, 'Target');
+    assert.equal(ws.getCell('C2').value, 'Sun');
+    assert.equal(ws.getCell('A3').value, 'Total Daily Target');
+    const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === 'Wasim Office');
+    assert.equal(ws.getCell(row, 5).value, 120); // 3 March: 100 + 20
+    assert.equal(ws.getCell(row + 1, 5).value, 112);
+    assert.equal(ws.getCell(row + 3, 5).value.formula, `E${row + 1}-E${row}`);
+    assert.equal(ws.getCell(row + 3, 5).value.result, -8);
+    assert.ok([...Array(ws.rowCount).keys()].some((i) => ws.getCell(i + 1, 1).value === 'Hema Home (WFH)'));
+  });
+
+  it('keeps each department to itself, and no filling in days ahead', async () => {
+    const { worker } = await crew();
+    const other = await makeUser({ name: 'Elsewhere', department: 'Sales' });
+    const wasim = await signIn(worker);
+    await wasim.get('/api/work/sheet?department=Sales').expect(403);
+    await wasim.put('/api/work/entries').send({ user: other.id, date: '2031-03-03', task: 'X', achieved: 1 }).expect(404);
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2099-03-03', task: 'X', achieved: 1 }).expect(400);
+  });
+});

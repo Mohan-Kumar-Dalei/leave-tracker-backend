@@ -1,0 +1,178 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import env from '../config/env.js';
+import { validate } from '../middleware/validate.js';
+import Holiday from '../models/Holiday.js';
+import Leave from '../models/Leave.js';
+import User from '../models/User.js';
+import WorkEntry from '../models/WorkEntry.js';
+import { broadcastChange } from '../services/notify.js';
+import { departmentOf } from '../services/scope.js';
+import { departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
+import { badRequest, forbidden, notFound } from '../utils/http.js';
+import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
+import { day, idParams, objectId } from '../utils/schemas.js';
+
+const router = Router();
+
+// The work tracker (see services/workSheet.js). Everyone in a department sees
+// its sheet, as they did in Google Sheets. A team lead sets targets for the
+// team; the assistant manager also for team leads, the manager also for the
+// assistant managers. Each person fills in their own achieved work, for today
+// or a day gone by; whoever sets their targets can correct it.
+
+const monthParam = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
+const count = z.coerce.number().min(0).max(100000).refine((value) => Number.isInteger(value * 2), 'Use whole numbers');
+const task = z.string().trim().min(1, 'Name the work').max(60);
+
+const sheetQuery = z.object({ month: monthParam.optional(), department: z.string().trim().max(60).optional() });
+
+async function pickDepartment(user, asked) {
+  const allowed = await departmentsFor(user);
+  if (!asked) return allowed.find((name) => name.toLowerCase() === departmentOf(user).toLowerCase()) ?? allowed[0];
+  const match = allowed.find((name) => name.toLowerCase() === asked.toLowerCase());
+  if (!match) throw forbidden('You can only open the sheet of a department you are in or run.');
+  return match;
+}
+
+const thisMonth = () => todayString(env.TIMEZONE).slice(0, 7);
+
+async function loadSheet(req) {
+  const month = req.valid.query.month ?? thisMonth();
+  const department = await pickDepartment(req.user, req.valid.query.department);
+  const sheet = await sheetFor(req.user, { department, month });
+  return { ...sheet, departments: await departmentsFor(req.user) };
+}
+
+router.get('/sheet', validate({ query: sheetQuery }), async (req, res) => {
+  res.json({ ...(await loadSheet(req)), today: todayString(env.TIMEZONE) });
+});
+
+router.get('/sheet.xlsx', validate({ query: sheetQuery }), async (req, res) => {
+  const sheet = await loadSheet(req);
+  const workbook = await workbookFor(sheet);
+  const name = `Work-tracker-${sheet.department.replace(/[^A-Za-z0-9]+/g, '-')}-${sheet.month}.xlsx`;
+  res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.set('Content-Disposition', `attachment; filename="${name}"`);
+  await workbook.xlsx.write(res);
+  res.end();
+});
+
+// What the viewer may do for one person, worked out the same way the sheet does.
+async function rightsOver(viewer, personId, date) {
+  const record = await User.findById(personId).select('department');
+  const allowed = await departmentsFor(viewer);
+  const department = record && allowed.find((name) => name.toLowerCase() === departmentOf(record).toLowerCase());
+  if (!department) throw notFound('That person was not found.');
+  const sheet = await sheetFor(viewer, { department, month: toDayString(date).slice(0, 7) });
+  const person = sheet.people.find((item) => item.id === personId);
+  if (!person) throw notFound('That person was not found.');
+  return person;
+}
+
+const isSunday = (date) => parseDay(date).getUTCDay() === 0;
+
+// Sets one piece of one person's work on one day. A lead sets the target (and
+// may correct the rest); the person fills in achieved and OT. Someone working
+// from home has one piece of work a day, so their day's entry is renamed
+// rather than a second one added.
+router.put(
+  '/entries',
+  validate({
+    body: z.strictObject({
+      user: objectId,
+      date: day,
+      task,
+      target: count.optional(),
+      achieved: count.nullable().optional(),
+      overtime: count.optional(),
+    }),
+  }),
+  async (req, res) => {
+    const { user, date, task: work, target, achieved, overtime } = req.valid.body;
+    if (isSunday(date)) throw badRequest('Sunday is off: there is no target to set or fill.');
+    const person = await rightsOver(req.user, user, parseDay(date));
+    const settingTarget = target !== undefined;
+    const filling = achieved !== undefined || overtime !== undefined;
+    if (settingTarget && !person.canLead) throw forbidden('Only a team lead or someone above this person sets their target.');
+    if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
+    if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
+
+    let entry = await WorkEntry.findOne({ user, date: parseDay(date), task: work });
+    // Working from home: their one piece of work that day, whatever it is called.
+    if (!entry && person.workFromHome) entry = await WorkEntry.findOne({ user, date: parseDay(date) });
+    // Work with no target yet still counts (a target of 0 until a lead sets one).
+    if (!entry) entry = new WorkEntry({ user, date: parseDay(date), task: work });
+    if (person.canLead) entry.task = work;
+    if (settingTarget) {
+      entry.target = target;
+      entry.targetBy = req.user._id;
+    }
+    if (achieved !== undefined) entry.achieved = achieved;
+    if (overtime !== undefined) entry.overtime = overtime;
+    if (filling) entry.filledBy = req.user._id;
+    await entry.save();
+    res.json({ entry });
+    broadcastChange();
+  },
+);
+
+router.delete('/entries/:id', validate({ params: idParams }), async (req, res) => {
+  const entry = await WorkEntry.findById(req.valid.params.id);
+  if (!entry) throw notFound('That work was not found.');
+  const person = await rightsOver(req.user, String(entry.user), entry.date);
+  if (!person.canLead) throw forbidden('Only a team lead or someone above this person removes their work.');
+  await entry.deleteOne();
+  res.status(204).end();
+  broadcastChange();
+});
+
+// Sets a target for several people over several days at once, the way a lead
+// fills a row across the month. Sundays, public holidays and days someone is
+// on full-day leave are left out.
+router.post(
+  '/targets',
+  validate({
+    body: z.strictObject({
+      users: z.array(objectId).min(1).max(200),
+      from: day,
+      to: day,
+      task,
+      target: count,
+    }),
+  }),
+  async (req, res) => {
+    const { users, from, to, task: work, target } = req.valid.body;
+    if (to < from) throw badRequest('The last day comes before the first.');
+    const start = parseDay(from);
+    const end = parseDay(to);
+    if ((end - start) / 86400000 > 62) throw badRequest('Set at most two months at a time.');
+    if (from.slice(0, 7) !== to.slice(0, 7)) throw badRequest('Set one month at a time.');
+
+    const rights = await Promise.all(users.map((id) => rightsOver(req.user, id, start)));
+    const refused = rights.filter((person) => !person.canLead);
+    if (refused.length) throw forbidden(`You cannot set targets for ${refused.map((person) => person.name).join(', ')}.`);
+
+    const holidays = new Set(
+      (await Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('date')).map((holiday) => toDayString(holiday.date)),
+    );
+    const leaves = await Leave.find({ user: { $in: users }, status: 'approved', session: 'full', from: { $lte: end }, to: { $gte: start } }).select('user from to');
+    const onLeave = (id, date) => leaves.some((leave) => String(leave.user) === id && leave.from <= date && leave.to >= date);
+
+    let set = 0;
+    for (const person of rights) {
+      for (let date = start; date <= end; date = addDays(date, 1)) {
+        const key = toDayString(date);
+        if (date.getUTCDay() === 0 || holidays.has(key) || onLeave(person.id, date)) continue;
+        // Working from home means one piece of work a day: it replaces theirs.
+        const filter = person.workFromHome ? { user: person.id, date } : { user: person.id, date, task: work };
+        await WorkEntry.updateOne(filter, { $set: { task: work, target, targetBy: req.user._id }, $setOnInsert: { achieved: null, overtime: 0 } }, { upsert: true });
+        set += 1;
+      }
+    }
+    res.json({ set });
+    broadcastChange();
+  },
+);
+
+export default router;

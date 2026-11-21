@@ -1,0 +1,300 @@
+import ExcelJS from 'exceljs';
+import env from '../config/env.js';
+import Department from '../models/Department.js';
+import Holiday from '../models/Holiday.js';
+import Leave from '../models/Leave.js';
+import User from '../models/User.js';
+import WorkEntry from '../models/WorkEntry.js';
+import { monthRange, toDayString } from '../utils/dates.js';
+import { memberFilter } from './departments.js';
+import { departmentOf, peopleIn, scopeOf } from './scope.js';
+
+// The work tracker: the daily target sheet the team kept in Google Sheets,
+// in the app. A team lead (or the assistant manager or manager) sets each
+// person's daily target; each person fills in what they achieved; the sheet
+// shows the difference, plus for more and minus for less, and exports as the
+// same sheet, cell for cell.
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// The departments someone can open the sheet for: their own, or every one
+// they run (a manager sees the whole company).
+export async function departmentsFor(user) {
+  const scope = await scopeOf(user);
+  if (scope) return scope;
+  const names = await Department.find({}).sort({ name: 1 }).distinct('name');
+  return names.includes(env.DEFAULT_DEPARTMENT) ? names : [env.DEFAULT_DEPARTMENT, ...names];
+}
+
+// How senior someone is, as scope.js counts it, but for many people at once:
+// manager 2, assistant manager 1, everyone else 0.
+async function ranker() {
+  const departments = await Department.find({}).select('manager');
+  const managers = new Set(departments.map((department) => String(department.manager ?? '')).filter(Boolean));
+  return (person) => {
+    if (person.role === 'owner') return 3;
+    if (managers.has(String(person._id ?? person.id))) return 2;
+    if (person.role === 'admin' || /assistant\s*manager/i.test(person.designation ?? '')) return 1;
+    return 0;
+  };
+}
+
+// The same name the old sheet used: working from home is marked.
+export const sheetLabel = (person) => `${person.name}${person.workFromHome ? ' (WFH)' : ''}`;
+
+export function monthDays(month) {
+  const [year, monthNumber] = month.split('-').map(Number);
+  const { start, end } = monthRange(year, monthNumber - 1);
+  const days = [];
+  for (let day = new Date(start); day <= end; day = new Date(day.getTime() + 86400000)) {
+    days.push({ date: toDayString(day), weekday: WEEKDAYS[day.getUTCDay()], sunday: day.getUTCDay() === 0 });
+  }
+  return { start, end, days };
+}
+
+// Everything the sheet needs for one department and month, and what the
+// viewer may do with each person: lead (set targets) and fill (enter what
+// was achieved).
+export async function sheetFor(viewer, { department, month }) {
+  const { start, end, days } = monthDays(month);
+  const rankOf = await ranker();
+  const people = await User.find({ ...memberFilter, isActive: true, ...peopleIn([department]) })
+    .collation({ locale: 'en', strength: 2 })
+    .select('name employeeId designation role workFromHome teamLead reportsTo department');
+  const reportedTo = new Set(people.map((person) => String(person.reportsTo ?? '')).filter(Boolean));
+  const isLead = (person) => Boolean(person.teamLead) || reportedTo.has(person.id);
+
+  const viewerRank = rankOf(viewer);
+  const viewerIsLead = viewerRank >= 1 || (isLead(viewer) && departmentOf(viewer).toLowerCase() === department.toLowerCase());
+  const mayLead = (person) => {
+    const theirs = rankOf(person);
+    if (viewerRank >= 1) return viewerRank > theirs || (viewerRank === 2 && person.id === viewer.id);
+    return viewerIsLead && theirs === 0 && person.id !== viewer.id;
+  };
+
+  const ordered = people
+    .map((person) => ({ person, rank: rankOf(person), lead: isLead(person) }))
+    .sort((a, b) => b.rank - a.rank || Number(b.lead) - Number(a.lead) || a.person.employeeId.localeCompare(b.person.employeeId));
+
+  const ids = people.map((person) => person._id);
+  const [entries, holidays, leaves] = await Promise.all([
+    WorkEntry.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).sort({ date: 1, task: 1 }),
+    Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('name date'),
+    Leave.find({ user: { $in: ids }, status: 'approved', from: { $lte: end }, to: { $gte: start } }).select('user from to session'),
+  ]);
+
+  // Days someone is on approved leave (a half day is marked as half).
+  const away = {};
+  for (const leave of leaves) {
+    for (let day = new Date(leave.from); day <= leave.to; day = new Date(day.getTime() + 86400000)) {
+      if (day < start || day > end) continue;
+      const key = String(leave.user);
+      away[key] ??= {};
+      away[key][toDayString(day)] = leave.session === 'full' ? 'full' : 'half';
+    }
+  }
+  const holidayOn = Object.fromEntries(holidays.map((holiday) => [toDayString(holiday.date), holiday.name]));
+
+  return {
+    month,
+    department,
+    days: days.map((day) => ({ ...day, holiday: holidayOn[day.date] ?? null })),
+    people: ordered.map(({ person, rank, lead }) => ({
+      id: person.id,
+      name: person.name,
+      label: sheetLabel(person),
+      employeeId: person.employeeId,
+      designation: person.designation,
+      workFromHome: Boolean(person.workFromHome),
+      position: rank === 2 ? 'manager' : rank === 1 ? 'assistantmanager' : lead ? 'teamlead' : 'employee',
+      canLead: mayLead(person),
+      canFill: person.id === viewer.id || mayLead(person),
+      away: away[person.id] ?? {},
+    })),
+    entries,
+    tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
+    canLead: viewerIsLead,
+  };
+}
+
+// Sums of a person's entries per day: { 'YYYY-MM-DD': { target, achieved, overtime, filled } }.
+export function dailyTotals(entries) {
+  const totals = {};
+  for (const entry of entries) {
+    const key = `${entry.user}|${toDayString(entry.date)}`;
+    totals[key] ??= { target: 0, achieved: 0, overtime: 0, filled: false };
+    totals[key].target += entry.target ?? 0;
+    totals[key].overtime += entry.overtime ?? 0;
+    if (entry.achieved !== null && entry.achieved !== undefined) {
+      totals[key].achieved += entry.achieved;
+      totals[key].filled = true;
+    }
+  }
+  return totals;
+}
+
+// The colours of the old sheet.
+const FILL = {
+  header: 'FFFFFF00',
+  weekday: 'FFF6B26B',
+  target: 'FFCCCCCC',
+  set: 'FFB7E1CD',
+  achieved: 'FFF9CB9C',
+  overtime: 'FF9FC5E8',
+  differenceLabel: 'FF93C47D',
+  sunday: 'FF999999',
+  more: 'FFB7E1CD',
+  less: 'FFF4C7C3',
+  even: 'FF999999',
+};
+
+const column = (index) => {
+  let name = '';
+  for (let n = index; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+  return name;
+};
+
+const signFill = (value) => (value > 0 ? FILL.more : value < 0 ? FILL.less : FILL.even);
+
+// The sheet as an Excel workbook, laid out exactly like the Google Sheet:
+// a yellow date row, an orange weekday row, the team's totals, then four
+// rows for each person (target, daily achieved, OT, difference), with the
+// same formulas, so it keeps working when someone edits it.
+export async function workbookFor(sheet) {
+  const workbook = new ExcelJS.Workbook();
+  const [year, monthNumber] = sheet.month.split('-').map(Number);
+  const title = new Date(Date.UTC(year, monthNumber - 1, 1)).toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const ws = workbook.addWorksheet(title);
+  const font = { name: 'Arial', size: 10 };
+  const first = 3; // column C is the first day
+  const last = first + sheet.days.length - 1;
+  const lastCol = column(last);
+  const totals = dailyTotals(sheet.entries);
+
+  ws.getColumn(1).width = 19.13;
+  ws.getColumn(2).width = 9.13;
+  for (let c = first; c <= last; c += 1) ws.getColumn(c).width = 9.25;
+
+  const paint = (cell, fill, { bold = false, align } = {}) => {
+    cell.font = { ...font, bold };
+    if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fill } };
+    if (align) cell.alignment = { horizontal: align };
+  };
+
+  // Rows 1 and 2: dates and weekdays.
+  paint(ws.getCell(1, 1), FILL.header);
+  ws.getCell(1, 2).value = 'Target';
+  paint(ws.getCell(1, 2), FILL.header, { bold: true, align: 'center' });
+  paint(ws.getCell(2, 1), FILL.weekday);
+  paint(ws.getCell(2, 2), FILL.weekday);
+  sheet.days.forEach((day, i) => {
+    const date = ws.getCell(1, first + i);
+    date.value = new Date(`${day.date}T00:00:00.000Z`);
+    date.numFmt = 'd-mmmm';
+    paint(date, FILL.header, { bold: true, align: 'right' });
+    const weekday = ws.getCell(2, first + i);
+    weekday.value = day.weekday;
+    paint(weekday, FILL.weekday, { align: 'center' });
+  });
+
+  const personRow = (index) => 8 + index * 5;
+  const rowsOf = (offset) => sheet.people.map((_, index) => personRow(index) + offset);
+
+  // Rows 3 to 6: the team's totals.
+  const teamRows = [
+    ['Total Daily Target', FILL.target, 0, 'target'],
+    ['Total Achieved', FILL.achieved, 1, 'achieved'],
+    ['Additional (OT)', FILL.overtime, 2, 'overtime'],
+  ];
+  const teamSums = { target: 0, achieved: 0, overtime: 0 };
+  teamRows.forEach(([label, fill, offset, field], r) => {
+    const row = 3 + r;
+    ws.getCell(row, 1).value = label;
+    paint(ws.getCell(row, 1), fill, { bold: true });
+    let rowSum = 0;
+    sheet.days.forEach((day, i) => {
+      const col = column(first + i);
+      const value = sheet.people.reduce((sum, person) => sum + (totals[`${person.id}|${day.date}`]?.[field] ?? 0), 0);
+      rowSum += value;
+      const cell = ws.getCell(row, first + i);
+      const parts = rowsOf(offset).map((n) => `${col}${n}`);
+      cell.value = { formula: parts.length ? `SUM(${parts.join(',')})` : '0', result: value };
+      paint(cell, fill, { align: 'center' });
+    });
+    teamSums[field] = rowSum;
+    const total = ws.getCell(row, 2);
+    total.value = { formula: `SUM(C${row}:${lastCol}${row})`, result: rowSum };
+    paint(total, fill, { bold: true, align: 'center' });
+  });
+  ws.getCell(6, 1).value = 'Difference (Daily Target-Achieved)';
+  paint(ws.getCell(6, 1), FILL.differenceLabel);
+  const teamDifference = teamSums.achieved - teamSums.target;
+  ws.getCell(6, 2).value = { formula: 'B4-B3', result: teamDifference };
+  paint(ws.getCell(6, 2), signFill(teamDifference), { bold: true, align: 'center' });
+  sheet.days.forEach((day, i) => {
+    const col = column(first + i);
+    const target = sheet.people.reduce((sum, person) => sum + (totals[`${person.id}|${day.date}`]?.target ?? 0), 0);
+    const achieved = sheet.people.reduce((sum, person) => sum + (totals[`${person.id}|${day.date}`]?.achieved ?? 0), 0);
+    const cell = ws.getCell(6, first + i);
+    cell.value = { formula: `${col}4-${col}3`, result: achieved - target };
+    paint(cell, day.sunday ? FILL.sunday : signFill(achieved - target), { align: 'center' });
+  });
+
+  // Four rows for each person, then a blank one.
+  sheet.people.forEach((person, index) => {
+    const top = personRow(index);
+    const labels = [
+      [sheetLabel(person), FILL.target],
+      ['Daily Achieved', FILL.achieved],
+      ['Additional (OT)', FILL.overtime],
+      ['Difference (Target-Daily Achieved)', FILL.differenceLabel],
+    ];
+    labels.forEach(([label, fill], r) => {
+      ws.getCell(top + r, 1).value = label;
+      paint(ws.getCell(top + r, 1), fill);
+    });
+    const sums = { target: 0, achieved: 0, overtime: 0 };
+    sheet.days.forEach((day, i) => {
+      const col = column(first + i);
+      const total = totals[`${person.id}|${day.date}`];
+      const target = ws.getCell(top, first + i);
+      if (day.sunday) {
+        target.value = 0;
+        paint(target, FILL.sunday, { align: 'center' });
+      } else if (total && total.target > 0) {
+        target.value = total.target;
+        paint(target, FILL.set, { align: 'center' });
+      } else {
+        paint(target, FILL.target, { align: 'center' });
+      }
+      const achieved = ws.getCell(top + 1, first + i);
+      if (total?.filled) achieved.value = total.achieved;
+      paint(achieved, FILL.achieved, { align: 'center' });
+      const overtime = ws.getCell(top + 2, first + i);
+      if (total?.overtime) overtime.value = total.overtime;
+      paint(overtime, FILL.overtime, { align: 'center' });
+      const difference = (total?.filled ? total.achieved : 0) - (day.sunday ? 0 : (total?.target ?? 0));
+      const cell = ws.getCell(top + 3, first + i);
+      cell.value = { formula: `${col}${top + 1}-${col}${top}`, result: difference };
+      paint(cell, day.sunday ? FILL.sunday : signFill(difference), { align: 'center' });
+      sums.target += day.sunday ? 0 : (total?.target ?? 0);
+      sums.achieved += total?.filled ? total.achieved : 0;
+      sums.overtime += total?.overtime ?? 0;
+    });
+    [
+      [top, sums.target, FILL.target],
+      [top + 1, sums.achieved, FILL.achieved],
+      [top + 2, sums.overtime, FILL.overtime],
+    ].forEach(([row, result, fill]) => {
+      const cell = ws.getCell(row, 2);
+      cell.value = { formula: `SUM(C${row}:${lastCol}${row})`, result };
+      paint(cell, fill, { bold: true, align: 'center' });
+    });
+    const difference = sums.achieved - sums.target;
+    const cell = ws.getCell(top + 3, 2);
+    cell.value = { formula: `B${top + 1}-B${top}`, result: difference };
+    paint(cell, signFill(difference), { bold: true, align: 'center' });
+  });
+
+  return workbook;
+}
