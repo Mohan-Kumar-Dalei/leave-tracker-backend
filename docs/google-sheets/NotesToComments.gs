@@ -24,6 +24,12 @@
  * that range's id with the Drive API. Removing that protected range would
  * untie the comment from the cell, so leave the "comment-anchor" ranges be.
  *
+ * Two ways to run it (see README.md):
+ * - Once, as a web app: a page where you paste any sheet's link and press
+ *   the button. Set up once, it works for every exported sheet.
+ * - Pasted into one sheet (Extensions -> Apps Script): a "Work tracker" menu
+ *   in that sheet.
+ *
  * Needs the advanced services "Drive API" (v3) and "Google Sheets API" (v4),
  * see appsscript.json. Free: they run on your own Google account.
  */
@@ -43,15 +49,66 @@ function onOpen() {
 }
 
 function notesToCommentsThisTab() {
-  run_([SpreadsheetApp.getActiveSheet()]);
+  alert_(convert_([SpreadsheetApp.getActiveSheet()]));
 }
 
 function notesToCommentsAllTabs() {
-  run_(SpreadsheetApp.getActiveSpreadsheet().getSheets());
+  alert_(convert_(SpreadsheetApp.getActiveSpreadsheet().getSheets()));
 }
 
-function run_(tabs) {
+function alert_(lines) {
   const ui = SpreadsheetApp.getUi();
+  ui.alert('Work tracker', lines.join('\n\n'), ui.ButtonSet.OK);
+}
+
+/* ---------- The web app: paste a sheet's link, press the button ---------- */
+
+function doGet() {
+  return HtmlService.createHtmlOutput(PAGE)
+    .setTitle('Notes to comments')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+// Called by the page: every tab of the sheet the link points to.
+function convertByLink(link) {
+  const text = String(link || '').trim();
+  const match = text.match(/\/d\/([a-zA-Z0-9_-]{20,})/);
+  const id = match ? match[1] : text;
+  if (!/^[a-zA-Z0-9_-]{20,}$/.test(id)) throw new Error('Paste the link of a Google Sheet (docs.google.com/spreadsheets/d/...).');
+  const book = SpreadsheetApp.openById(id);
+  return { name: book.getName(), lines: convert_(book.getSheets()) };
+}
+
+const PAGE = `<!doctype html>
+<html><head><base target="_top"><style>
+  body { font: 15px/1.5 system-ui, 'Segoe UI', Arial, sans-serif; color: #12141a; background: #f5f6f8; margin: 0; padding: 32px 16px; }
+  main { max-width: 560px; margin: 0 auto; background: #fff; border: 1px solid #e6e8ec; border-radius: 14px; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } p { color: #626979; margin: 0 0 16px; }
+  input { width: 100%; box-sizing: border-box; height: 42px; border: 1px solid #d5d8de; border-radius: 9px; padding: 0 12px; font: inherit; }
+  button { margin-top: 12px; height: 42px; padding: 0 18px; border: 0; border-radius: 9px; background: #2f5bea; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #out { margin-top: 16px; white-space: pre-wrap; } .bad { color: #c8363b; }
+</style></head><body><main>
+  <h1>Notes to comments</h1>
+  <p>Paste the link of a Google Sheet made from the work tracker's export. Every note in it becomes a real comment on its cell.</p>
+  <input id="link" placeholder="https://docs.google.com/spreadsheets/d/..." autocomplete="off">
+  <button id="go">Turn notes into comments</button>
+  <div id="out" role="status"></div>
+</main><script>
+  const go = document.getElementById('go'), out = document.getElementById('out');
+  go.onclick = () => {
+    go.disabled = true; out.className = ''; out.textContent = 'Working... this can take a few minutes for a full month.';
+    google.script.run
+      .withSuccessHandler((r) => { go.disabled = false; out.textContent = [r.name].concat(r.lines).join(String.fromCharCode(10, 10)); })
+      .withFailureHandler((e) => { go.disabled = false; out.className = 'bad'; out.textContent = e.message || String(e); })
+      .convertByLink(document.getElementById('link').value);
+  };
+</script></body></html>`;
+
+/* ---------- Turning notes into comments ---------- */
+
+// Returns what it did, as lines to show.
+function convert_(tabs) {
   const started = Date.now();
   let done = 0;
   let left = 0;
@@ -61,11 +118,11 @@ function run_(tabs) {
     done += result.done;
     left += result.left;
   }
-  const lines = [`${done} ${done === 1 ? 'note is' : 'notes are'} now comments.`];
+  const lines = done ? [`${done} ${done === 1 ? 'note is' : 'notes are'} now comments.`] : [];
   if (left) lines.push(`Time ran out with ${left} left. Run it again to do the rest.`);
   if (failed.length) lines.push(`Could not do ${failed.length}, their notes are still there: ${failed.slice(0, 10).join(', ')}${failed.length > 10 ? '...' : ''}`);
   if (!done && !left && !failed.length) lines.push('There were no notes to turn into comments.');
-  ui.alert('Work tracker', lines.join('\n\n'), ui.ButtonSet.OK);
+  return lines;
 }
 
 // The notes of one tab, a chunk of cells at a time.

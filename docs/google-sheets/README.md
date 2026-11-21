@@ -5,22 +5,40 @@ cell as a plain note. `NotesToComments.gs` turns those notes into real Google
 Sheets comments (the Ctrl+Alt+M kind), on the same cells, with the lead's
 answers as replies.
 
-## Set it up once, in the Google Sheet
+Every exported file opened in Google Sheets is a new file, and a script pasted
+into one file does not come with the next. So set it up **once**, one of these
+two ways, and nothing needs pasting again.
 
-1. Open the exported file in Google Sheets (File → Import, or open it from
-   Drive and save it as a Google Sheet).
-2. Extensions → Apps Script.
-3. Paste `NotesToComments.gs` over the code that is there.
-4. Project Settings (gear) → tick **Show "appsscript.json" manifest file in
+## Way 1 (best): a web app, set up once
+
+1. Go to [script.google.com](https://script.google.com) → **New project**. Name
+   it "Notes to comments".
+2. Paste `NotesToComments.gs` over the code that is there.
+3. Project Settings (gear) → tick **Show "appsscript.json" manifest file in
    editor**. Open `appsscript.json` and paste this folder's `appsscript.json`
-   over it. (Or: Services + → add **Drive API**, version v3, and
-   **Google Sheets API**.)
-5. Save, then reload the sheet. A **Work tracker** menu shows up.
+   over it.
+4. **Deploy → New deployment** → type **Web app** → Deploy. Google asks you
+   to allow the script on your account once.
+5. Copy the web app link and bookmark it.
 
-## Each time
+Each time: open the exported file in Google Sheets, copy its link, open the
+bookmarked page, paste the link, press **Turn notes into comments**.
 
-Work tracker → **Turn notes into comments (this tab)**, or **(all tabs)**.
-The first time, Google asks you to allow the script on your account.
+The page is only for you ("Who has access: Only myself"). To let your team
+leads use it too, change the deployment's access to your organisation; each
+of them then runs it as themselves.
+
+## Way 2: one Google Sheet that keeps the script
+
+1. Make one Google Sheet, for example "Work tracker".
+2. In it: Extensions → Apps Script, paste `NotesToComments.gs` and the
+   `appsscript.json` as in steps 2 and 3 above. Save, reload the sheet.
+3. Each time: in that same sheet, **File → Import → Upload** the exported
+   file and choose **Replace spreadsheet** (or **Insert new sheet(s)** to
+   keep the old months). The file stays the same, so the script stays.
+4. **Work tracker** menu → **Turn notes into comments**.
+
+## Good to know
 
 - Comments carry the name of whoever runs it; each keeps its
   "Name (when):" line, so it is clear who said what.
@@ -30,3 +48,4 @@ The first time, Google asks you to allow the script on your account.
   their cells.
 - A run stops before Apps Script's 6 minute limit. If it says some are left,
   run it again: it only picks up notes that are still there.
+- Free: it runs on your own Google account with the Drive and Sheets APIs.

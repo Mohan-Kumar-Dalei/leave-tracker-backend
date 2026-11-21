@@ -6,6 +6,10 @@
       { "userSymbol": "Sheets", "serviceId": "sheets", "version": "v4" }
     ]
   },
+  "webapp": {
+    "executeAs": "USER_ACCESSING",
+    "access": "MYSELF"
+  },
   "exceptionLogging": "STACKDRIVER",
   "runtimeVersion": "V8"
 }
