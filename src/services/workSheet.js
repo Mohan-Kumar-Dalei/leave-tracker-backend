@@ -67,10 +67,17 @@ export async function sheetFor(viewer, { department, month }) {
 
   const viewerRank = rankOf(viewer);
   const viewerIsLead = viewerRank >= 1 || (isLead(viewer) && departmentOf(viewer).toLowerCase() === department.toLowerCase());
+  // A team lead's team: everyone under them in the department tree.
+  const team = new Set();
+  for (let layer = [viewer.id]; layer.length; ) {
+    const next = people.filter((person) => layer.includes(String(person.reportsTo ?? '')) && !team.has(person.id) && person.id !== viewer.id);
+    for (const person of next) team.add(person.id);
+    layer = next.map((person) => person.id);
+  }
   const mayLead = (person) => {
     const theirs = rankOf(person);
     if (viewerRank >= 1) return viewerRank > theirs || (viewerRank === 2 && person.id === viewer.id);
-    return viewerIsLead && theirs === 0 && person.id !== viewer.id;
+    return viewerIsLead && theirs === 0 && team.has(person.id);
   };
 
   const ordered = people
@@ -113,6 +120,7 @@ export async function sheetFor(viewer, { department, month }) {
       position: rank === 2 ? 'manager' : rank === 1 ? 'assistantmanager' : lead ? 'teamlead' : 'employee',
       canLead: mayLead(person),
       canFill: person.id === viewer.id || mayLead(person),
+      reportsTo: person.reportsTo ? String(person.reportsTo) : null,
       away: away[person.id] ?? {},
     })),
     entries,
