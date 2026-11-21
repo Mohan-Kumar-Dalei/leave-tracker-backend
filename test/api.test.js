@@ -1803,9 +1803,10 @@ describe('work tracker', () => {
       .send({ users: [worker.id, home.id], from: '2026-03-02', to: '2026-03-07', task: 'Profiles', target: 100 })
       .expect(200);
     assert.equal(body.set, 12);
-    // A lead sets targets only for their own team, not someone else's.
+    // Work is given out apart from the tree: a lead sets targets for any
+    // employee of the department, not only the people under them.
     const elsewhere = await makeUser({ name: 'Not Taras', department: 'Ops' });
-    await tara.put('/api/work/entries').send({ user: elsewhere.id, date: '2026-03-03', task: 'Profiles', target: 50 }).expect(403);
+    await tara.put('/api/work/entries').send({ user: elsewhere.id, date: '2026-03-03', task: 'Profiles', target: 50 }).expect(200);
     // A lead may add work of their own, but cannot set the AM's target; the
     // AM sets the lead's, and then it is not the lead's to change.
     await tara.put('/api/work/entries').send({ user: lead.id, date: '2026-03-03', task: 'Own notes', target: 5 }).expect(200);
