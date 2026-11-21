@@ -2333,6 +2333,54 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     assert.equal(sheet.entries.find((entry) => entry.task === 'New Integration Request').sourceUrl, '');
   });
 
+  it('shows a full day of leave as 0, with a Leave comment', async () => {
+    const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
+    const admin = await makeUser({ role: 'admin', name: 'CI Admin', department: 'Content Integration' });
+    await Department.create({ name: 'Content Integration', workTracker: true });
+    const tara = await signIn(lead);
+    const wasim = await signIn(worker);
+    const boss = await signIn(admin);
+
+    // A target first, then the person takes that day off.
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2031-03-04', to: '2031-03-04', category: 'Sourcing', lines: [{ target: 50 }] })
+      .expect(200);
+    const { body } = await apply(wasim, { from: '2031-03-04', to: '2031-03-04' }).expect(201);
+    await boss.patch(`/api/admin/leaves/${body.leave.id}/review`).send({ decision: 'approved' }).expect(200);
+
+    const sheet = (await tara.get('/api/work/sheet?month=2031-03').expect(200)).body;
+    const entry = sheet.entries.find((item) => item.user === worker.id && item.date === '2031-03-04');
+    assert.deepEqual([entry.target, entry.achieved], [0, 0]);
+    const said = sheet.comments.filter((item) => item.user === worker.id && item.date === '2031-03-04');
+    assert.deepEqual(said.map((item) => [item.text, item.fromLeave, item.mine]), [['Leave', true, false]]);
+    // What is stored stays, so a cancelled leave brings the target back.
+    assert.equal((await WorkEntry.findOne({ user: worker._id })).target, 50);
+
+    // The export: 0 in the rows, and Leave in the note.
+    const file = await tara
+      .get('/api/work/sheet.xlsx?month=2031-03')
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const { default: ExcelJS } = await import('exceljs');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(file.body);
+    const ws = book.worksheets[0];
+    const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === 'Wasim Office');
+    // Column C is the 1st, so the 4th is F.
+    assert.equal(ws.getCell(row, 6).value, 0);
+    assert.equal(ws.getCell(row + 1, 6).value, 0);
+    const note = ws.getCell(row + 1, 6).note;
+    assert.equal(typeof note === 'string' ? note : note.texts.map((part) => part.text).join(''), 'Leave');
+  });
+
   it('keeps each department to its own work types', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Content Integration', designation: 'Manager' });
     const ciAm = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });

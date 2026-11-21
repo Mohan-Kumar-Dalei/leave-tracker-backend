@@ -92,14 +92,42 @@ export async function sheetFor(viewer, { department, month }) {
       .populate('author', 'name'),
   ]);
 
-  // Days someone is on approved leave (a half day is marked as half).
+  // Working days someone is on approved leave (a half day is marked as half);
+  // Sundays and holidays are off anyway.
+  const closed = new Set(holidays.map((holiday) => toDayString(holiday.date)));
   const away = {};
   for (const leave of leaves) {
     for (let day = new Date(leave.from); day <= leave.to; day = new Date(day.getTime() + 86400000)) {
-      if (day < start || day > end) continue;
+      if (day < start || day > end || day.getUTCDay() === 0 || closed.has(toDayString(day))) continue;
       const key = String(leave.user);
       away[key] ??= {};
       away[key][toDayString(day)] = leave.session === 'full' ? 'full' : 'half';
+    }
+  }
+  // A full day of leave counts as nothing to do and nothing done: 0 for the
+  // day's work, as the sheet shows it (what is stored stays as it is, so a
+  // cancelled leave brings it back). Work filled in anyway keeps its number.
+  for (const entry of entries) {
+    if (away[String(entry.user)]?.[toDayString(entry.date)] !== 'full') continue;
+    entry.target = 0;
+    entry.achieved ??= 0;
+  }
+  // Each day of leave has a comment saying so, the first of the day's.
+  const leaveComments = [];
+  for (const [user, days] of Object.entries(away)) {
+    for (const [date, kind] of Object.entries(days)) {
+      leaveComments.push({
+        id: `leave-${user}-${date}`,
+        user,
+        date,
+        author: { id: null, name: 'Leave Tracker' },
+        text: kind === 'full' ? 'Leave' : 'Half day leave',
+        createdAt: new Date(`${date}T00:00:00.000Z`),
+        editedAt: null,
+        fromBreakdown: false,
+        fromLeave: true,
+        mine: false,
+      });
     }
   }
   // The month tabs, as in the Google Sheet: from the first month with any work
@@ -151,18 +179,21 @@ export async function sheetFor(viewer, { department, month }) {
     entries,
     assigners,
     months,
-    comments: comments.map((comment) => ({
-      id: comment.id,
-      user: String(comment.user),
-      date: toDayString(comment.date),
-      author: comment.author ? { id: comment.author.id, name: comment.author.name } : { id: null, name: 'Someone' },
-      text: comment.text,
-      createdAt: comment.createdAt,
-      editedAt: comment.editedAt ?? null,
-      fromBreakdown: Boolean(comment.entry) || Boolean(comment.fromCounts),
-      // Whoever wrote it may take it back.
-      mine: comment.author ? comment.author.id === viewer.id : false,
-    })),
+    comments: [
+      ...leaveComments,
+      ...comments.map((comment) => ({
+        id: comment.id,
+        user: String(comment.user),
+        date: toDayString(comment.date),
+        author: comment.author ? { id: comment.author.id, name: comment.author.name } : { id: null, name: 'Someone' },
+        text: comment.text,
+        createdAt: comment.createdAt,
+        editedAt: comment.editedAt ?? null,
+        fromBreakdown: Boolean(comment.entry) || Boolean(comment.fromCounts),
+        // Whoever wrote it may take it back.
+        mine: comment.author ? comment.author.id === viewer.id : false,
+      })),
+    ],
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
     types: (await workTypes(department)).map((type) => ({ id: type.id, name: type.name })),
     canLead: viewerIsLead,
@@ -327,17 +358,23 @@ export async function workbookFor(sheet) {
       const col = column(first + i);
       const total = totals[`${person.id}|${day.date}`];
       const target = ws.getCell(top, first + i);
+      // A full day of leave: 0 in each row, and "Leave" in the note.
+      const onLeave = !day.sunday && person.away?.[day.date] === 'full';
       if (day.sunday) {
         target.value = 0;
         paint(target, FILL.sunday, { align: 'center' });
       } else if (total && total.target > 0) {
         target.value = total.target;
         paint(target, FILL.set, { align: 'center' });
+      } else if (onLeave) {
+        target.value = 0;
+        paint(target, FILL.target, { align: 'center' });
       } else {
         paint(target, FILL.target, { align: 'center' });
       }
       const achieved = ws.getCell(top + 1, first + i);
       if (total?.filled) achieved.value = total.achieved;
+      else if (onLeave) achieved.value = 0;
       // Comments on the day go on this cell as a plain note: who wrote it and
       // when, then the text. In Google Sheets the Apps Script in
       // docs/google-sheets turns these notes into real comments.
@@ -346,6 +383,7 @@ export async function workbookFor(sheet) {
       paint(achieved, FILL.achieved, { align: 'center' });
       const overtime = ws.getCell(top + 2, first + i);
       if (total?.overtime) overtime.value = total.overtime;
+      else if (onLeave) overtime.value = 0;
       paint(overtime, FILL.overtime, { align: 'center' });
       const difference = (total?.filled ? total.achieved : 0) - (day.sunday ? 0 : (total?.target ?? 0));
       const cell = ws.getCell(top + 3, first + i);
