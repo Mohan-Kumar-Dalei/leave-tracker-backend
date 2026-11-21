@@ -604,6 +604,36 @@ describe('team calendar', () => {
     assert.equal(body.leaves.length, 0);
   });
 
+  it('lets a manager over every department look at one at a time', async () => {
+    await Department.init();
+    await Department.deleteMany({});
+    const boss = await makeUser({ role: 'admin', name: 'Big Boss', department: 'Ops', designation: 'Manager' });
+    await Department.create({ name: 'Ops', manager: boss._id });
+    await Department.create({ name: 'Sales' });
+    const ops = await signIn(await makeUser({ name: 'Ops Person', department: 'Ops' }));
+    const sales = await signIn(await makeUser({ name: 'Sales Person', department: 'Sales' }));
+    await apply(ops, { from: '2031-03-03', to: '2031-03-03' }).expect(201);
+    await apply(sales, { from: '2031-03-05', to: '2031-03-05' }).expect(201);
+    const manager = await signIn(boss);
+
+    let { body } = await manager.get(`/api/team-calendar?month=${month}`).expect(200);
+    assert.ok(['Ops', 'Sales'].every((name) => body.departments.includes(name)));
+    assert.deepEqual(body.leaves.map((leave) => leave.name).sort(), ['Ops Person', 'Sales Person']);
+
+    ({ body } = await manager.get(`/api/team-calendar?month=${month}&department=sales`).expect(200));
+    assert.deepEqual(
+      body.leaves.map((leave) => [leave.name, leave.department]),
+      [['Sales Person', 'Sales']],
+    );
+
+    // Everyone else has their own department only, and no other.
+    ({ body } = await sales.get(`/api/team-calendar?month=${month}`).expect(200));
+    assert.deepEqual(body.departments, []);
+    assert.equal(body.leaves[0].department, undefined);
+    await sales.get(`/api/team-calendar?month=${month}&department=Ops`).expect(403);
+    await Department.deleteMany({});
+  });
+
   it('needs a session and a valid month', async () => {
     await request(app).get(`/api/team-calendar?month=${month}`).expect(401);
     const agent = await signIn(await makeUser());

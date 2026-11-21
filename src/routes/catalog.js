@@ -3,13 +3,14 @@ import { z } from 'zod';
 import env from '../config/env.js';
 import { requireAdmin, requireOrganiser } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import Department from '../models/Department.js';
 import Holiday from '../models/Holiday.js';
 import Leave, { ACTIVE_STATUSES } from '../models/Leave.js';
 import LeaveType from '../models/LeaveType.js';
 import { monthRange, parseDay, todayString, yearRange } from '../utils/dates.js';
-import { isStaff, leaveOwnersIn, scopeOf } from '../services/scope.js';
+import { departmentOf, isStaff, leaveOwnersIn, scopeOf } from '../services/scope.js';
 import { currentWeather } from '../services/weather.js';
-import { conflict, notFound } from '../utils/http.js';
+import { conflict, forbidden, notFound } from '../utils/http.js';
 import { day, idParams, year } from '../utils/schemas.js';
 
 const router = Router();
@@ -122,22 +123,46 @@ router.delete('/holidays/:id', requireOrganiser, validate({ params: idParams }),
   res.status(204).end();
 });
 
+// The departments someone may pick on the team calendar: every department for
+// a manager over the whole company (or HR), the ones they run for anyone
+// running more than one, and none to pick from for everyone else.
+async function calendarDepartments(scope) {
+  if (scope) return scope.length > 1 ? [...scope].sort((a, b) => a.localeCompare(b)) : [];
+  const names = (await Department.find({}).select('name')).map((department) => department.name);
+  const all = new Map([...names, env.DEFAULT_DEPARTMENT].filter(Boolean).map((name) => [name.toLowerCase(), name]));
+  return [...all.values()].sort((a, b) => a.localeCompare(b));
+}
+
 // Open to everyone so people can check who is away before applying. Only the
 // fields listed here leave the server: colleagues see a name and dates, never a
-// reason, and only an admin sees the leave type.
+// reason, and only an admin sees the leave type. Someone over several
+// departments (a manager) may look at one of them with `department`.
 router.get(
   '/team-calendar',
-  validate({ query: z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }) }),
+  validate({
+    query: z.object({
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+      department: z.string().trim().max(60).optional(),
+    }),
+  }),
   async (req, res) => {
     const [yearPart, monthPart] = req.valid.query.month.split('-').map(Number);
     const { start, end } = monthRange(yearPart, monthPart - 1);
     const isAdmin = isStaff(req.user);
     // Each department sees its own people's leave; HR sees everyone's.
-    const owners = await leaveOwnersIn(await scopeOf(req.user));
+    const scope = await scopeOf(req.user);
+    const departments = await calendarDepartments(scope);
+    let shown = scope;
+    if (req.valid.query.department) {
+      const picked = departments.find((name) => name.toLowerCase() === req.valid.query.department.toLowerCase());
+      if (!picked) throw forbidden('You can only see the calendar of a department you run.');
+      shown = [picked];
+    }
+    const owners = await leaveOwnersIn(shown);
 
     const [leaves, holidays] = await Promise.all([
       Leave.find({ status: { $in: ACTIVE_STATUSES }, user: owners, from: { $lte: end }, to: { $gte: start } })
-        .populate('user', 'name')
+        .populate('user', 'name department')
         .populate('leaveType', 'name')
         .sort({ from: 1 }),
       Holiday.find({ date: { $gte: start, $lte: end } }),
@@ -147,6 +172,7 @@ router.get(
       today: todayString(env.TIMEZONE),
       weekendDays: env.weekendDays,
       holidays,
+      departments,
       leaves: leaves.map((leave) => {
         const { id, from, to, session, days, status } = leave.toJSON();
         return {
@@ -158,6 +184,8 @@ router.get(
           days,
           status,
           ...(isAdmin ? { leaveType: leave.leaveType?.name } : {}),
+          // Whose department, for someone looking at more than one.
+          ...(departments.length ? { department: departmentOf(leave.user) } : {}),
         };
       }),
     });
