@@ -1929,3 +1929,59 @@ describe('work tracker', () => {
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2099-03-03', task: 'X', achieved: 1 }).expect(400);
   });
 });
+
+describe('work tracker: where and what came of it', () => {
+  beforeEach(async () => {
+    const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
+    const { default: WorkComment } = await import('../src/models/WorkComment.js');
+    await Department.init();
+    await Promise.all([Department.deleteMany({}), WorkEntry.deleteMany({}), WorkComment.deleteMany({})]);
+  });
+
+  it('lets a lead say where the work is, and the person count what came of it as their comment', async () => {
+    const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
+    await Department.create({ name: 'Ops', manager: manager._id });
+    const tara = await signIn(lead);
+    const wasim = await signIn(worker);
+
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', task: 'Broken RSS', target: 120, sourceName: 'Broken RSS – March sheet', sourceUrl: 'https://docs.google.com/spreadsheets/d/abc' })
+      .expect(200);
+    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', task: 'X', target: 1, sourceUrl: 'javascript:alert(1)' }).expect(400);
+    // The person cannot move their lead's work elsewhere.
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', sourceName: 'Mine' }).expect(403);
+
+    const counts = [
+      { label: 'Fixed', count: 46 },
+      { label: 'Working fine', count: 22 },
+      { label: 'Webpage issue', count: 49 },
+    ];
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', achieved: 117, breakdown: counts }).expect(200);
+    let sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    const entry = sheet.entries.find((item) => item.user === worker.id);
+    assert.deepEqual([entry.sourceName, entry.sourceUrl, entry.achieved], ['Broken RSS – March sheet', 'https://docs.google.com/spreadsheets/d/abc', 117]);
+    assert.deepEqual(entry.breakdown, counts);
+    let comments = sheet.comments.filter((item) => item.user === worker.id);
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].text, 'Task Broken RSS\nTotal done 117\nFixed 46\nWorking fine 22\nWebpage issue 49');
+    assert.equal(comments[0].fromBreakdown, true);
+
+    // Saving the breakdown again rewrites the same comment.
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Broken RSS', breakdown: [{ label: 'Fixed', count: 50 }] }).expect(200);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    comments = sheet.comments.filter((item) => item.user === worker.id);
+    assert.equal(comments.length, 1);
+    assert.match(comments[0].text, /Fixed 50$/);
+
+    // The writer may edit their comment; nobody else may.
+    await tara.patch(`/api/work/comments/${comments[0].id}`).send({ text: 'Not mine' }).expect(403);
+    await wasim.patch(`/api/work/comments/${comments[0].id}`).send({ text: 'Fixed 50, two pending for tomorrow' }).expect(200);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    const edited = sheet.comments.find((item) => item.id === comments[0].id);
+    assert.equal(edited.text, 'Fixed 50, two pending for tomorrow');
+    assert.ok(edited.editedAt);
+  });
+});

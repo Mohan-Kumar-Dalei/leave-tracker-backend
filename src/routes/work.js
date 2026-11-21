@@ -26,6 +26,22 @@ const monthParam = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
 const count = z.coerce.number().min(0).max(100000).refine((value) => Number.isInteger(value * 2), 'Use whole numbers');
 const task = z.string().trim().min(1, 'Name the work').max(60);
 
+// Where the work is done: a sheet or admin page by name, and its link.
+const sourceName = z.string().trim().max(80);
+const sourceUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((value) => value === '' || /^https?:\/\/\S+$/i.test(value), 'Use a link that starts with http:// or https://');
+// What came of the work: up to 20 lines of a label and a count.
+const breakdown = z
+  .array(z.strictObject({ label: z.string().trim().min(1, 'Name it, like Fixed').max(40), count }))
+  .max(20);
+
+// The comment a breakdown becomes, in the shape the team writes them.
+const breakdownText = (entry) =>
+  [`Task ${entry.task}`, ...(entry.achieved !== null && entry.achieved !== undefined ? [`Total done ${entry.achieved}`] : []), ...entry.breakdown.map((line) => `${line.label} ${line.count}`)].join('\n');
+
 const sheetQuery = z.object({ month: monthParam.optional(), department: z.string().trim().max(60).optional() });
 
 async function pickDepartment(user, asked) {
@@ -90,14 +106,18 @@ router.put(
       target: count.optional(),
       achieved: count.nullable().optional(),
       overtime: count.optional(),
+      sourceName: sourceName.optional(),
+      sourceUrl: sourceUrl.optional(),
+      breakdown: breakdown.optional(),
     }),
   }),
   async (req, res) => {
-    const { user, date, task: work, target, achieved, overtime } = req.valid.body;
+    const { user, date, task: work, target, achieved, overtime, breakdown: counts } = req.valid.body;
+    const { sourceName: where, sourceUrl: link } = req.valid.body;
     if (isSunday(date)) throw badRequest('Sunday is off: there is no target to set or fill.');
     const person = await rightsOver(req.user, user, parseDay(date));
     const settingTarget = target !== undefined;
-    const filling = achieved !== undefined || overtime !== undefined;
+    const filling = achieved !== undefined || overtime !== undefined || counts !== undefined;
     if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
     if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
 
@@ -117,10 +137,32 @@ router.put(
       entry.target = target;
       entry.targetBy = req.user._id;
     }
+    // Where to do it is the lead's to say (or the person's, for their own work).
+    if ((where !== undefined || link !== undefined) && !person.canLead && !ownWork) {
+      throw forbidden('Only a team lead or someone above this person says where the work is done.');
+    }
+    if (where !== undefined) entry.sourceName = where;
+    if (link !== undefined) entry.sourceUrl = link;
     if (achieved !== undefined) entry.achieved = achieved;
     if (overtime !== undefined) entry.overtime = overtime;
+    if (counts !== undefined) entry.breakdown = counts.filter((line) => line.count > 0 || line.label);
     if (filling) entry.filledBy = req.user._id;
     await entry.save();
+
+    // The breakdown becomes (or rewrites) the comment on the day.
+    if (counts !== undefined) {
+      const text = breakdownText(entry);
+      const existing = await WorkComment.findOne({ entry: entry._id });
+      if (!entry.breakdown.length) {
+        if (existing) await existing.deleteOne();
+      } else if (existing) {
+        existing.text = text;
+        existing.editedAt = new Date();
+        await existing.save();
+      } else {
+        await WorkComment.create({ user, date: parseDay(date), author: req.user._id, text, entry: entry._id });
+      }
+    }
     res.json({ entry });
     broadcastChange();
   },
@@ -135,6 +177,7 @@ router.delete('/entries/:id', validate({ params: idParams }), async (req, res) =
   const ownWork = String(entry.user) === req.user.id && isOwn(entry, req.user.id);
   if (!person.canLead && !ownWork) throw forbidden('Work your team lead assigned can only be removed by them or your assistant manager.');
   await entry.deleteOne();
+  await WorkComment.deleteMany({ entry: entry._id });
   res.status(204).end();
   broadcastChange();
 });
@@ -151,6 +194,22 @@ router.post(
     if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
     const comment = await WorkComment.create({ user, date: parseDay(date), author: req.user._id, text });
     res.status(201).json({ comment });
+    broadcastChange();
+  },
+);
+
+// Whoever wrote a comment may change it.
+router.patch(
+  '/comments/:id',
+  validate({ params: idParams, body: z.strictObject({ text: z.string().trim().min(1, 'Write the comment.').max(2000) }) }),
+  async (req, res) => {
+    const comment = await WorkComment.findById(req.valid.params.id);
+    if (!comment) throw notFound('That comment was not found.');
+    if (String(comment.author) !== req.user.id) throw forbidden('Only whoever wrote a comment changes it.');
+    comment.text = req.valid.body.text;
+    comment.editedAt = new Date();
+    await comment.save();
+    res.json({ comment });
     broadcastChange();
   },
 );
@@ -176,10 +235,13 @@ router.post(
       to: day,
       task,
       target: count,
+      sourceName: sourceName.optional(),
+      sourceUrl: sourceUrl.optional(),
     }),
   }),
   async (req, res) => {
     const { users, from, to, task: work, target } = req.valid.body;
+    const place = { sourceName: req.valid.body.sourceName ?? '', sourceUrl: req.valid.body.sourceUrl ?? '' };
     if (to < from) throw badRequest('The last day comes before the first.');
     const start = parseDay(from);
     const end = parseDay(to);
@@ -203,7 +265,7 @@ router.post(
         if (date.getUTCDay() === 0 || holidays.has(key) || onLeave(person.id, date)) continue;
         // Working from home means one piece of work a day: it replaces theirs.
         const filter = person.workFromHome ? { user: person.id, date } : { user: person.id, date, task: work };
-        await WorkEntry.updateOne(filter, { $set: { task: work, target, targetBy: req.user._id }, $setOnInsert: { achieved: null, overtime: 0 } }, { upsert: true });
+        await WorkEntry.updateOne(filter, { $set: { task: work, target, targetBy: req.user._id, ...place }, $setOnInsert: { achieved: null, overtime: 0 } }, { upsert: true });
         set += 1;
       }
     }

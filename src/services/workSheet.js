@@ -157,6 +157,8 @@ export async function sheetFor(viewer, { department, month }) {
       author: comment.author ? { id: comment.author.id, name: comment.author.name } : { id: null, name: 'Someone' },
       text: comment.text,
       createdAt: comment.createdAt,
+      editedAt: comment.editedAt ?? null,
+      fromBreakdown: Boolean(comment.entry),
       // Whoever wrote it may take it back.
       mine: comment.author ? comment.author.id === viewer.id : false,
     })),

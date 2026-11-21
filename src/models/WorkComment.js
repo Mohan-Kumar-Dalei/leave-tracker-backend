@@ -13,6 +13,10 @@ const workCommentSchema = new mongoose.Schema(
     date: { type: Date, required: true },
     author: { type: ObjectId, ref: 'User', required: true },
     text: { type: String, required: true, trim: true, maxlength: 2000 },
+    // A comment written from the person's breakdown of a piece of work; saving
+    // the breakdown again rewrites it.
+    entry: { type: ObjectId, ref: 'WorkEntry', default: null },
+    editedAt: { type: Date },
   },
   {
     timestamps: true,
