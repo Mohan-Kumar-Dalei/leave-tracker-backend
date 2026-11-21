@@ -6,7 +6,7 @@ import Leave from '../models/Leave.js';
 import User from '../models/User.js';
 import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
-import { monthRange, toDayString } from '../utils/dates.js';
+import { monthRange, toDayString, todayString } from '../utils/dates.js';
 import { memberFilter } from './departments.js';
 import { departmentOf, peopleIn, scopeOf } from './scope.js';
 
@@ -104,6 +104,25 @@ export async function sheetFor(viewer, { department, month }) {
       away[key][toDayString(day)] = leave.session === 'full' ? 'full' : 'half';
     }
   }
+  // The month tabs, as in the Google Sheet: from the first month with any work
+  // up to this month (a new month gets its tab by itself), newest first, with
+  // how many comments each has.
+  const thisMonth = todayString(env.TIMEZONE).slice(0, 7);
+  const [first] = await WorkEntry.find({ user: { $in: ids } }).sort({ date: 1 }).limit(1).select('date');
+  const counts = await WorkComment.aggregate([
+    { $match: { user: { $in: ids } } },
+    { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date' } }, n: { $sum: 1 } } },
+  ]);
+  const commentsIn = Object.fromEntries(counts.map((item) => [item._id, item.n]));
+  const months = [];
+  const earliest = [first ? toDayString(first.date).slice(0, 7) : thisMonth, month].sort()[0];
+  const latest = [thisMonth, month].sort().at(-1);
+  for (let at = latest; at >= earliest; ) {
+    months.push({ month: at, comments: commentsIn[at] ?? 0 });
+    const [y, m] = at.split('-').map(Number);
+    at = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+  }
+
   // Who set the targets, by name (a lead may be outside this department).
   const setters = [...new Set(entries.map((entry) => String(entry.targetBy ?? '')).filter(Boolean))];
   const assigners = Object.fromEntries((await User.find({ _id: { $in: setters } }).select('name')).map((person) => [person.id, person.name]));
@@ -128,6 +147,7 @@ export async function sheetFor(viewer, { department, month }) {
     })),
     entries,
     assigners,
+    months,
     comments: comments.map((comment) => ({
       id: comment.id,
       user: String(comment.user),

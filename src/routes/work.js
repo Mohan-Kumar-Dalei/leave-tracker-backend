@@ -71,6 +71,9 @@ async function rightsOver(viewer, personId, date) {
   return person;
 }
 
+// Work someone added for themselves: no target from anyone else.
+const isOwn = (entry, id) => !entry.targetBy || String(entry.targetBy) === id;
+
 const isSunday = (date) => parseDay(date).getUTCDay() === 0;
 
 // Sets one piece of one person's work on one day. A lead sets the target (and
@@ -95,7 +98,6 @@ router.put(
     const person = await rightsOver(req.user, user, parseDay(date));
     const settingTarget = target !== undefined;
     const filling = achieved !== undefined || overtime !== undefined;
-    if (settingTarget && !person.canLead) throw forbidden('Only a team lead or someone above this person sets their target.');
     if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
     if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
 
@@ -104,7 +106,13 @@ router.put(
     if (!entry && person.workFromHome) entry = await WorkEntry.findOne({ user, date: parseDay(date) });
     // Work with no target yet still counts (a target of 0 until a lead sets one).
     if (!entry) entry = new WorkEntry({ user, date: parseDay(date), task: work });
-    if (person.canLead) entry.task = work;
+    // A lead sets targets. Someone may also add work of their own with their
+    // own target; work a lead assigned stays as the lead set it.
+    const ownWork = user === req.user.id && isOwn(entry, req.user.id);
+    if (settingTarget && !person.canLead && !ownWork) {
+      throw forbidden('Only a team lead or someone above this person sets their target.');
+    }
+    if (person.canLead || ownWork) entry.task = work;
     if (settingTarget) {
       entry.target = target;
       entry.targetBy = req.user._id;
@@ -118,11 +126,14 @@ router.put(
   },
 );
 
+// Work a lead assigned is removed only by a lead (or someone above); work
+// someone added for themselves, they may remove themselves.
 router.delete('/entries/:id', validate({ params: idParams }), async (req, res) => {
   const entry = await WorkEntry.findById(req.valid.params.id);
   if (!entry) throw notFound('That work was not found.');
   const person = await rightsOver(req.user, String(entry.user), entry.date);
-  if (!person.canLead) throw forbidden('Only a team lead or someone above this person removes their work.');
+  const ownWork = String(entry.user) === req.user.id && isOwn(entry, req.user.id);
+  if (!person.canLead && !ownWork) throw forbidden('Work your team lead assigned can only be removed by them or your assistant manager.');
   await entry.deleteOne();
   res.status(204).end();
   broadcastChange();

@@ -1806,11 +1806,13 @@ describe('work tracker', () => {
     // A lead sets targets only for their own team, not someone else's.
     const elsewhere = await makeUser({ name: 'Not Taras', department: 'Ops' });
     await tara.put('/api/work/entries').send({ user: elsewhere.id, date: '2026-03-03', task: 'Profiles', target: 50 }).expect(403);
-    // A lead cannot set their own target, or the AM's; the AM sets the lead's.
-    await tara.put('/api/work/entries').send({ user: lead.id, date: '2026-03-03', task: 'Profiles', target: 50 }).expect(403);
+    // A lead may add work of their own, but cannot set the AM's target; the
+    // AM sets the lead's, and then it is not the lead's to change.
+    await tara.put('/api/work/entries').send({ user: lead.id, date: '2026-03-03', task: 'Own notes', target: 5 }).expect(200);
     await tara.put('/api/work/entries').send({ user: assistant.id, date: '2026-03-03', task: 'Profiles', target: 50 }).expect(403);
     const am = await signIn(assistant);
     await am.put('/api/work/entries').send({ user: lead.id, date: '2026-03-03', task: 'Review', target: 50 }).expect(200);
+    await tara.put('/api/work/entries').send({ user: lead.id, date: '2026-03-03', task: 'Review', target: 1 }).expect(403);
 
     // Wasim fills in his day; he cannot fill in Hema's, or set his own target.
     const wasim = await signIn(worker);
@@ -1821,6 +1823,15 @@ describe('work tracker', () => {
     await tara.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'News', target: 20 }).expect(200);
     // Working from home is one piece of work a day: a new one replaces it.
     await tara.put('/api/work/entries').send({ user: home.id, date: '2026-03-03', task: 'Tagging', target: 80 }).expect(200);
+    // Work Tara assigned: Wasim cannot remove it. Work he adds himself (with
+    // his own target) he may remove; once a lead sets its target, it is theirs.
+    const assigned = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body.entries.find(
+      (entry) => entry.user === worker.id && entry.date === '2026-03-03' && entry.task === 'Profiles',
+    );
+    await wasim.delete(`/api/work/entries/${assigned.id}`).expect(403);
+    const { body: own } = await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-04', task: 'Self study', target: 10, achieved: 12 }).expect(200);
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-04', task: 'Profiles', target: 999 }).expect(403);
+    await wasim.delete(`/api/work/entries/${own.entry.id}`).expect(204);
     // Sundays are off.
     await tara.put('/api/work/entries').send({ user: worker.id, date: '2026-03-08', task: 'Profiles', target: 1 }).expect(400);
 
