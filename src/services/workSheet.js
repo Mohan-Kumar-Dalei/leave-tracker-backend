@@ -104,6 +104,9 @@ export async function sheetFor(viewer, { department, month }) {
       away[key][toDayString(day)] = leave.session === 'full' ? 'full' : 'half';
     }
   }
+  // Who set the targets, by name (a lead may be outside this department).
+  const setters = [...new Set(entries.map((entry) => String(entry.targetBy ?? '')).filter(Boolean))];
+  const assigners = Object.fromEntries((await User.find({ _id: { $in: setters } }).select('name')).map((person) => [person.id, person.name]));
   const holidayOn = Object.fromEntries(holidays.map((holiday) => [toDayString(holiday.date), holiday.name]));
 
   return {
@@ -124,6 +127,7 @@ export async function sheetFor(viewer, { department, month }) {
       away: away[person.id] ?? {},
     })),
     entries,
+    assigners,
     comments: comments.map((comment) => ({
       id: comment.id,
       user: String(comment.user),
