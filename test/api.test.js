@@ -1986,3 +1986,23 @@ describe('work tracker: where and what came of it', () => {
     assert.ok(edited.editedAt);
   });
 });
+
+describe('work tracker: removing set work', () => {
+  it('lets a lead remove many pieces of work at once, and nobody else', async () => {
+    const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
+    await Department.init();
+    await Promise.all([Department.deleteMany({}), WorkEntry.deleteMany({})]);
+    const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
+    await Department.create({ name: 'Ops', manager: manager._id });
+    const tara = await signIn(lead);
+    const wasim = await signIn(worker);
+    await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-02', to: '2026-03-07', task: 'Broken RSS', target: 100 }).expect(200);
+    const ids = (await tara.get('/api/work/sheet?month=2026-03').expect(200)).body.entries.map((entry) => entry.id);
+    assert.equal(ids.length, 6);
+    await wasim.post('/api/work/entries/remove').send({ ids }).expect(403);
+    assert.equal((await tara.post('/api/work/entries/remove').send({ ids }).expect(200)).body.removed, 6);
+    assert.equal(await WorkEntry.countDocuments({ user: worker._id }), 0);
+  });
+});

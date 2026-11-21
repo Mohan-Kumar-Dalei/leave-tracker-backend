@@ -168,6 +168,28 @@ router.put(
   },
 );
 
+// Removes many pieces of work at once (a person's month, or a whole piece
+// of work for everyone), for a team lead, assistant manager or manager. Each
+// must be work they may lead; the comments written from them go too.
+router.post(
+  '/entries/remove',
+  validate({ body: z.strictObject({ ids: z.array(objectId).min(1).max(3000) }) }),
+  async (req, res) => {
+    const entries = await WorkEntry.find({ _id: { $in: req.valid.body.ids } }).select('user date task');
+    const rights = new Map();
+    for (const entry of entries) {
+      const key = `${entry.user}|${toDayString(entry.date).slice(0, 7)}`;
+      if (!rights.has(key)) rights.set(key, await rightsOver(req.user, String(entry.user), entry.date));
+      if (!rights.get(key).canLead) throw forbidden(`You cannot remove ${rights.get(key).name}'s work.`);
+    }
+    const ids = entries.map((entry) => entry._id);
+    await WorkEntry.deleteMany({ _id: { $in: ids } });
+    await WorkComment.deleteMany({ entry: { $in: ids } });
+    res.json({ removed: ids.length });
+    broadcastChange();
+  },
+);
+
 // Work a lead assigned is removed only by a lead (or someone above); work
 // someone added for themselves, they may remove themselves.
 router.delete('/entries/:id', validate({ params: idParams }), async (req, res) => {
