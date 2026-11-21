@@ -164,7 +164,7 @@ export async function sheetFor(viewer, { department, month }) {
       mine: comment.author ? comment.author.id === viewer.id : false,
     })),
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
-    types: (await workTypes()).map((type) => ({ id: type.id, name: type.name })),
+    types: (await workTypes(department)).map((type) => ({ id: type.id, name: type.name })),
     canLead: viewerIsLead,
     // Assistant managers and managers add and remove work types.
     canManageTypes: viewerRank >= 1,

@@ -7,7 +7,7 @@ import Leave from '../models/Leave.js';
 import User from '../models/User.js';
 import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
-import WorkType, { workTypes } from '../models/WorkType.js';
+import WorkType, { workTypeNamed, workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
 import { departmentOf, rankOf } from '../services/scope.js';
 import { departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
@@ -123,40 +123,50 @@ router.get('/sheet.xlsx', validate({ query: sheetQuery }), async (req, res) => {
   res.send(Buffer.from(await workbook.xlsx.writeBuffer()));
 });
 
-// The kinds of work. Anyone reads them; an assistant manager or manager adds
-// and removes them (work already given keeps its kind's name).
-router.get('/types', async (_req, res) => {
-  res.json({ items: await workTypes() });
+// The kinds of work, each department its own. Anyone in it reads them; its
+// assistant manager or a manager adds and removes them (work already given
+// keeps its kind's name). `department` picks one for someone over several.
+const departmentQuery = z.object({ department: z.string().trim().max(60).optional() });
+
+router.get('/types', validate({ query: departmentQuery }), async (req, res) => {
+  const department = await pickDepartment(req.user, req.valid.query.department);
+  res.json({ department, items: await workTypes(department) });
 });
 
 async function assertManagesTypes(user) {
   if ((await rankOf(user)) < 1) throw forbidden('Only an assistant manager or manager changes the work types.');
 }
 
-router.post('/types', validate({ body: z.strictObject({ name: z.string().trim().min(2, 'Name the work').max(60) }) }), async (req, res) => {
-  await assertManagesTypes(req.user);
-  const existing = await WorkType.findOne({ name: req.valid.body.name }).collation({ locale: 'en', strength: 2 });
-  if (existing) throw conflict('That work type is already there.');
-  const last = await WorkType.findOne({}).sort({ order: -1 });
-  const type = await WorkType.create({ name: req.valid.body.name, order: (last?.order ?? 0) + 1, createdBy: req.user._id });
-  res.status(201).json({ type });
-  broadcastChange();
-});
+router.post(
+  '/types',
+  validate({ body: z.strictObject({ name: z.string().trim().min(2, 'Name the work').max(60), department: z.string().trim().max(60).optional() }) }),
+  async (req, res) => {
+    await assertManagesTypes(req.user);
+    const department = await pickDepartment(req.user, req.valid.body.department);
+    if (await workTypeNamed(department, req.valid.body.name)) throw conflict('That work type is already there.');
+    const [last] = await WorkType.find({ department }).collation({ locale: 'en', strength: 2 }).sort({ order: -1 }).limit(1);
+    const type = await WorkType.create({ department, name: req.valid.body.name, order: (last?.order ?? 0) + 1, createdBy: req.user._id });
+    res.status(201).json({ type });
+    broadcastChange();
+  },
+);
 
 router.delete('/types/:id', validate({ params: idParams }), async (req, res) => {
   await assertManagesTypes(req.user);
-  const type = await WorkType.findByIdAndDelete(req.valid.params.id);
+  const type = await WorkType.findById(req.valid.params.id);
   if (!type) throw notFound('That work type was not found.');
+  // Only a department one runs (pickDepartment says no otherwise).
+  await pickDepartment(req.user, type.department);
+  await type.deleteOne();
   res.status(204).end();
   broadcastChange();
 });
 
-// The work type a name stands for, as it is written in the list.
-async function typeNamed(name) {
+// The work type a name stands for in a department, as it is written there.
+async function typeNamed(name, department) {
   if (!name) return null;
-  await workTypes();
-  const type = await WorkType.findOne({ name }).collation({ locale: 'en', strength: 2 });
-  if (!type) throw badRequest(`"${name}" is not one of the work types. An assistant manager can add it.`);
+  const type = await workTypeNamed(department, name);
+  if (!type) throw badRequest(`"${name}" is not one of ${department}'s work types. An assistant manager can add it.`);
   return type.name;
 }
 
@@ -174,7 +184,7 @@ async function rightsOver(viewer, personId, date, sheets = new Map()) {
   const sheet = await sheets.get(key);
   const person = sheet.people.find((item) => item.id === personId);
   if (!person) throw notFound('That person was not found.');
-  return person;
+  return { ...person, department };
 }
 
 // Work someone added for themselves: no target from anyone else.
@@ -214,7 +224,7 @@ router.put(
     if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
     if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
 
-    const kind = await typeNamed(req.valid.body.category);
+    const kind = await typeNamed(req.valid.body.category, person.department);
     let entry = await WorkEntry.findOne({ user, date: parseDay(date), task: work });
     // Work with no target yet still counts (a target of 0 until a lead sets one).
     if (!entry) entry = new WorkEntry({ user, date: parseDay(date), task: work, category: kind ?? '' });
@@ -365,7 +375,19 @@ router.post(
   }),
   async (req, res) => {
     const { users, from, to } = req.valid.body;
-    const kind = await typeNamed(req.valid.body.category);
+    if (to < from) throw badRequest('The last day comes before the first.');
+    if (from.slice(0, 7) !== to.slice(0, 7)) throw badRequest('Set one month at a time.');
+    const start = parseDay(from);
+    const end = parseDay(to);
+    const sheets = new Map();
+    const rights = await Promise.all(users.map((id) => rightsOver(req.user, id, start, sheets)));
+    const refused = rights.filter((person) => !person.canLead);
+    if (refused.length) throw forbidden(`You cannot set targets for ${refused.map((person) => person.name).join(', ')}.`);
+    // Work types are each department's own, so one department at a time.
+    if (new Set(rights.map((person) => person.department.toLowerCase())).size > 1) {
+      throw badRequest('Set targets for one department at a time.');
+    }
+    const kind = await typeNamed(req.valid.body.category, rights[0].department);
     const given =
       req.valid.body.lines ??
       (req.valid.body.task && req.valid.body.target !== undefined ? [{ task: req.valid.body.task, target: req.valid.body.target }] : []);
@@ -375,16 +397,6 @@ router.post(
     if (lines.some((line) => !line.task)) throw badRequest('Name the work.');
     if (new Set(lines.map((line) => line.task.toLowerCase())).size !== lines.length) throw badRequest('Each piece of work once.');
     const place = { sourceName: req.valid.body.sourceName ?? '', sourceUrl: req.valid.body.sourceUrl ?? '' };
-    if (to < from) throw badRequest('The last day comes before the first.');
-    const start = parseDay(from);
-    const end = parseDay(to);
-    if ((end - start) / 86400000 > 62) throw badRequest('Set at most two months at a time.');
-    if (from.slice(0, 7) !== to.slice(0, 7)) throw badRequest('Set one month at a time.');
-
-    const sheets = new Map();
-    const rights = await Promise.all(users.map((id) => rightsOver(req.user, id, start, sheets)));
-    const refused = rights.filter((person) => !person.canLead);
-    if (refused.length) throw forbidden(`You cannot set targets for ${refused.map((person) => person.name).join(', ')}.`);
 
     const holidays = new Set(
       (await Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('date')).map((holiday) =>

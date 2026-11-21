@@ -2251,11 +2251,11 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
   });
 
   it('gives a kind of work with several pieces, each with its target, and adds up counts', async () => {
-    const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
-    const assistant = await makeUser({ role: 'admin', name: 'Ops AM', department: 'Ops', designation: 'Assistant Manager' });
-    const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
-    const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', workFromHome: true });
-    await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id], workTracker: true });
+    const manager = await makeUser({ role: 'admin', name: 'CI Manager', department: 'Content Integration', designation: 'Manager' });
+    const assistant = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration', workFromHome: true });
+    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [assistant._id], workTracker: true });
     const tara = await signIn(lead);
     const am = await signIn(assistant);
     const wasim = await signIn(worker);
@@ -2331,5 +2331,49 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     ]);
     assert.equal(piece.sourceUrl, 'https://docs.google.com/spreadsheets/d/errors');
     assert.equal(sheet.entries.find((entry) => entry.task === 'New Integration Request').sourceUrl, '');
+  });
+
+  it('keeps each department to its own work types', async () => {
+    const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Content Integration', designation: 'Manager' });
+    const ciAm = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
+    const opsAm = await makeUser({ role: 'admin', name: 'Ops AM', department: 'Ops', designation: 'Assistant Manager' });
+    const opsLead = await makeUser({ name: 'Ops Lead', department: 'Ops', teamLead: true });
+    const opsWorker = await makeUser({ name: 'Ops Worker', department: 'Ops' });
+    const ciWorker = await makeUser({ name: 'CI Worker', department: 'Content Integration' });
+    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [ciAm._id], workTracker: true });
+    await Department.create({ name: 'Ops', manager: manager._id, admins: [opsAm._id], workTracker: true });
+    const boss = await signIn(manager);
+    const ci = await signIn(ciAm);
+    const ops = await signIn(opsAm);
+    const lead = await signIn(opsLead);
+    const names = (body) => body.items.map((type) => type.name);
+
+    // Content Integration has the usual three; Ops starts with none of them.
+    assert.deepEqual(names((await ci.get('/api/work/types').expect(200)).body), ['Broken RSS', 'New Integration', 'Sourcing']);
+    assert.deepEqual(names((await ops.get('/api/work/types').expect(200)).body), []);
+    // Ops adds its own, even one with a name Content Integration also has.
+    await ops.post('/api/work/types').send({ name: 'Snapshot' }).expect(201);
+    await ops.post('/api/work/types').send({ name: 'Sourcing' }).expect(201);
+    assert.deepEqual(names((await ops.get('/api/work/types').expect(200)).body), ['Snapshot', 'Sourcing']);
+    assert.ok(!names((await ci.get('/api/work/types').expect(200)).body).includes('Snapshot'));
+    // An AM sees and changes only their own department's.
+    await ops.get('/api/work/types?department=Content Integration').expect(403);
+    const ciSourcing = (await ci.get('/api/work/types').expect(200)).body.items.find((type) => type.name === 'Sourcing');
+    await ops.delete(`/api/work/types/${ciSourcing.id}`).expect(403);
+    // The manager sees every department's, one at a time, and their sheets.
+    assert.deepEqual(names((await boss.get('/api/work/types?department=Ops').expect(200)).body), ['Snapshot', 'Sourcing']);
+    assert.equal(names((await boss.get('/api/work/types?department=Content Integration').expect(200)).body).length, 3);
+    const sheet = (await boss.get('/api/work/sheet?department=Ops').expect(200)).body;
+    assert.equal(sheet.department, 'Ops');
+    assert.deepEqual(sheet.types.map((type) => type.name), ['Snapshot', 'Sourcing']);
+    assert.ok(sheet.departments.includes('Content Integration') && sheet.departments.includes('Ops'));
+    await boss.get('/api/work/sheet.xlsx?department=Ops').expect(200);
+
+    // Work is given only in a kind the person's department has.
+    const day = { users: [opsWorker.id], from: '2026-03-03', to: '2026-03-03', lines: [{ target: 5 }] };
+    await lead.post('/api/work/targets').send({ ...day, category: 'Snapshot' }).expect(200);
+    await lead.post('/api/work/targets').send({ ...day, category: 'Broken RSS' }).expect(400);
+    // And one department at a time.
+    await boss.post('/api/work/targets').send({ ...day, users: [opsWorker.id, ciWorker.id], category: 'Sourcing' }).expect(400);
   });
 });
