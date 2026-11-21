@@ -344,7 +344,6 @@ export async function workbookFor(sheet) {
       // Comments on the day go on this cell (see threadedComments below).
       const said = notes[`${person.id}|${day.date}`];
       if (said) {
-        achieved.note = said;
         threads.push({ ref: achieved.address, comments: (sheet.comments ?? []).filter((item) => item.user === person.id && item.date === day.date) });
       }
       paint(achieved, FILL.achieved, { align: 'center' });
@@ -380,7 +379,8 @@ export async function workbookFor(sheet) {
 // Comments as Excel's threaded comments (the kind Excel 365 makes), added to
 // the file exceljs wrote. Google Sheets turns these into its own comments when
 // the file is imported (the ones Ctrl+Alt+M makes, marked "From imported
-// document"), with each person's name; older Excel shows them as notes.
+// document"), with each person's name. No plain note goes with them: Google
+// Sheets would import that too, as a second copy with Excel's own words in it.
 const xml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const guid = () => `{${randomUUID().toUpperCase()}}`;
 const stamp = (value) => new Date(value).toISOString().replace('Z', '').replace(/\.(\d{2})\d$/, '.$1');
@@ -396,7 +396,6 @@ export async function withThreadedComments(buffer, threads) {
     return people.get(name);
   };
   const threaded = [];
-  const legacy = [];
   for (const thread of threads) {
     let parent = null;
     for (const comment of thread.comments) {
@@ -408,8 +407,6 @@ export async function withThreadedComments(buffer, threads) {
       );
       parent ??= id;
     }
-    const text = thread.comments.map((comment, index) => `${index ? 'Reply:' : 'Comment:'}\n    ${comment.text}`).join('\n');
-    legacy.push({ ref: thread.ref, author: `tc=${parent}`, text: `[Threaded comment]\n\nYour version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924\n\n${text}` });
   }
 
   zip.file('xl/threadedComments/threadedComment1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<ThreadedComments ${ns}>${threaded.join('')}</ThreadedComments>`);
@@ -419,20 +416,6 @@ export async function withThreadedComments(buffer, threads) {
       .map(([name, id]) => `<person displayName="${xml(name)}" id="${id}" userId="${xml(name)}" providerId="None"/>`)
       .join('')}</personList>`,
   );
-
-  // The plain notes exceljs wrote become the placeholders Excel pairs with
-  // threaded comments (author "tc={id}").
-  const legacyPath = Object.keys(zip.files).find((name) => /^xl\/comments\d*\.xml$/.test(name));
-  if (legacyPath) {
-    const authors = legacy.map((item) => `<author>${xml(item.author)}</author>`).join('');
-    const list = legacy
-      .map((item, index) => `<comment ref="${item.ref}" authorId="${index}"><text><r><t xml:space="preserve">${xml(item.text)}</t></r></text></comment>`)
-      .join('');
-    zip.file(
-      legacyPath,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>${authors}</authors><commentList>${list}</commentList></comments>`,
-    );
-  }
 
   const types = await zip.file('[Content_Types].xml').async('string');
   zip.file(

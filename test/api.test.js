@@ -1900,7 +1900,7 @@ describe('work tracker', () => {
     const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === 'Wasim Office');
     // As Excel threaded comments (Google Sheets turns them into its own
     // comments on import): the lead's answer a reply to the first, each with
-    // who wrote it, and the placeholder note older Excel shows.
+    // who wrote it.
     const ref = `E${row + 1}`;
     const { default: JSZip } = await import('jszip');
     const zip = await JSZip.loadAsync(file.body);
@@ -1913,9 +1913,9 @@ describe('work tracker', () => {
     assert.ok(people.includes(`displayName="Wasim Office" id="${found[0][2]}"`));
     assert.ok(people.includes('displayName="Tara Lead"'));
     assert.match(await zip.file('[Content_Types].xml').async('string'), /threadedcomments\+xml/);
-    const note = ws.getCell(row + 1, 5).note;
-    const text = typeof note === 'string' ? note : note.texts.map((part) => part.text).join('');
-    assert.match(text, /\[Threaded comment\]/);
+    // Only the comments: no plain note, which Google Sheets would show as a second copy.
+    assert.equal(ws.getCell(row + 1, 5).note, undefined);
+    assert.ok(!Object.keys(zip.files).some((name) => /^xl\/comments\d*\.xml$/.test(name)));
 
     await wasim.delete(`/api/work/comments/${body.comment.id}`).expect(204);
     assert.equal(await WorkComment.countDocuments({ user: worker._id }), 1);
