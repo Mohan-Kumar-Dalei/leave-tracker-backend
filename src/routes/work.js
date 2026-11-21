@@ -9,7 +9,7 @@ import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
 import { broadcastChange } from '../services/notify.js';
 import { departmentOf } from '../services/scope.js';
-import { departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
+import { departmentsFor, sheetFor, withThreadedComments, workbookFor } from '../services/workSheet.js';
 import { badRequest, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
@@ -55,8 +55,8 @@ router.get('/sheet.xlsx', validate({ query: sheetQuery }), async (req, res) => {
   const name = `Work-tracker-${sheet.department.replace(/[^A-Za-z0-9]+/g, '-')}-${sheet.month}.xlsx`;
   res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.set('Content-Disposition', `attachment; filename="${name}"`);
-  await workbook.xlsx.write(res);
-  res.end();
+  const file = await withThreadedComments(await workbook.xlsx.writeBuffer(), workbook.threads ?? []);
+  res.send(file);
 });
 
 // What the viewer may do for one person, worked out the same way the sheet does.
