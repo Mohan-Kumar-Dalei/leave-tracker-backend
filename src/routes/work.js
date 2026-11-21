@@ -321,7 +321,12 @@ router.post(
       to: day,
       category: z.string().trim().max(60).optional(),
       // The pieces of the work, each with its target; or one task and target.
-      lines: z.array(z.strictObject({ task: task.optional().or(z.literal('')), target: count })).min(1).max(20).optional(),
+      // Each piece may carry the link of the sheet or page it is done on.
+      lines: z
+        .array(z.strictObject({ task: task.optional().or(z.literal('')), target: count, sourceUrl: sourceUrl.optional() }))
+        .min(1)
+        .max(20)
+        .optional(),
       task: task.optional(),
       target: count.optional(),
       sourceName: sourceName.optional(),
@@ -334,7 +339,7 @@ router.post(
     const given = req.valid.body.lines ?? (req.valid.body.task && req.valid.body.target !== undefined ? [{ task: req.valid.body.task, target: req.valid.body.target }] : []);
     if (!given.length) throw badRequest('Give the work and its target.');
     // A piece without a name is the kind of work itself.
-    const lines = given.map((line) => ({ task: line.task?.trim() || kind, target: line.target }));
+    const lines = given.map((line) => ({ task: line.task?.trim() || kind, target: line.target, sourceUrl: line.sourceUrl ?? '' }));
     if (lines.some((line) => !line.task)) throw badRequest('Name the work.');
     if (new Set(lines.map((line) => line.task.toLowerCase())).size !== lines.length) throw badRequest('Each piece of work once.');
     const place = { sourceName: req.valid.body.sourceName ?? '', sourceUrl: req.valid.body.sourceUrl ?? '' };
@@ -362,7 +367,17 @@ router.post(
         for (const line of lines) {
           await WorkEntry.updateOne(
             { user: person.id, date, task: line.task },
-            { $set: { task: line.task, category: kind ?? '', target: line.target, targetBy: req.user._id, ...place }, $setOnInsert: { achieved: null, overtime: 0 } },
+            {
+              $set: {
+                task: line.task,
+                category: kind ?? '',
+                target: line.target,
+                targetBy: req.user._id,
+                ...place,
+                ...(line.sourceUrl ? { sourceUrl: line.sourceUrl } : {}),
+              },
+              $setOnInsert: { achieved: null, overtime: 0 },
+            },
             { upsert: true },
           );
         }

@@ -2057,8 +2057,21 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     // Sourcing with two pieces, each its own target; it does not overwrite.
     await tara
       .post('/api/work/targets')
-      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Sourcing', lines: [{ task: 'Sourcing Error Report', target: 70 }, { task: 'New Integration Request', target: 60 }] })
+      .send({
+        users: [worker.id],
+        from: '2026-03-03',
+        to: '2026-03-03',
+        category: 'Sourcing',
+        lines: [
+          { task: 'Sourcing Error Report', target: 70, sourceUrl: 'https://docs.google.com/spreadsheets/d/errors' },
+          { task: 'New Integration Request', target: 60 },
+        ],
+      })
       .expect(200);
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Sourcing', lines: [{ task: 'X', target: 1, sourceUrl: 'ftp://nope' }] })
+      .expect(400);
     await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Broken RSS', lines: [{ target: 100 }] }).expect(200);
     await tara.post('/api/work/targets').send({ users: [worker.id], from: '2026-03-03', to: '2026-03-03', category: 'Made up', lines: [{ target: 1 }] }).expect(400);
     let sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
@@ -2074,5 +2087,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     const piece = sheet.entries.find((entry) => entry.task === 'Sourcing Error Report');
     assert.deepEqual(piece.breakdown, [{ label: 'Fixed', count: 60 }, { label: 'Highlight to tech team', count: 5 }]);
+    assert.equal(piece.sourceUrl, 'https://docs.google.com/spreadsheets/d/errors');
+    assert.equal(sheet.entries.find((entry) => entry.task === 'New Integration Request').sourceUrl, '');
   });
 });
