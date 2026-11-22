@@ -118,6 +118,8 @@ router.get('/', async (req, res) => {
 
   res.json({
     today,
+    // The weekend (Sunday): everyone is off, and the dashboard says so.
+    weekend: env.weekendDays.includes(day.getUTCDay()),
     location: env.COMPANY_LOCATION,
     // HR first, then the departments by name.
     departments: [...new Set(members.flatMap((member) => [member.department, ...member.manages]))].sort(

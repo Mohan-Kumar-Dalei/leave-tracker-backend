@@ -1064,6 +1064,7 @@ describe('team page', () => {
 
     assert.deepEqual(Object.keys(byName).sort(), ['Away Person', 'Boss', 'Team Viewer', 'Unpaid Person']);
     assert.equal(body.location, 'Bhubaneswar');
+    assert.equal(body.weekend, new Date(`${body.today}T00:00:00Z`).getUTCDay() === 0);
     assert.deepEqual(body.departments, ['Content Integration', 'Research']);
     assert.deepEqual(
       [byName['Team Viewer'].designation, byName['Team Viewer'].phone, byName['Away Person'].designation, byName['Away Person'].department],
