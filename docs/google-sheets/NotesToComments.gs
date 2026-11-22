@@ -3,14 +3,16 @@
  * the kind Ctrl+Alt+M makes, each on its own cell.
  *
  * The work tracker's "Export sheet" puts each day's comments on the achieved
- * cell as a plain note, just as they were written. When a day has more than
- * one, a line of "=" keeps them apart:
+ * cell as a plain note, each starting with who wrote it and when. When a day
+ * has more than one, a line of "=" keeps them apart:
  *
+ *   Mohan Kumar Dalei · 21 Nov, 11:13 pm
  *   Sourcing Error Report:- 53
  *   ----------------------------
  *   Fixed :- 46
  *   ----------------------------
  *   ==========
+ *   Aswini Kumar Sahoo · 22 Nov, 9:05 am
  *   Good, keep it up
  *
  * This script makes the first one a comment and the ones after it replies to

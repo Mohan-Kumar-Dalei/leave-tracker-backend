@@ -40,8 +40,10 @@ of them then runs it as themselves.
 
 ## Good to know
 
-- Comments carry the name of whoever runs it. The text is just what was
-  written; when a day has two, the second becomes a reply.
+- Google gives each comment the name of whoever runs the script, and the
+  time it ran. So each comment's first line keeps who wrote it and when
+  ("Mohan Kumar Dalei · 21 Nov, 11:13 pm"); when a day has two, the second
+  becomes a reply.
 - Each cell with a comment gets a "warning only" protected range named
   `comment-anchor`. It blocks nobody: editing that cell shows a warning that
   can be dismissed. Do not remove these ranges, or the comments come off

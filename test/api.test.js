@@ -2067,16 +2067,17 @@ describe('work tracker', () => {
     await book.xlsx.load(file.body);
     const ws = book.worksheets[0];
     const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === 'Wasim Office');
-    // As one plain note on the day's achieved cell: just what was written,
-    // no name or time, the worker's first and the lead's answer after a line
-    // of "=". (The Apps Script in docs/google-sheets makes these real comments.)
+    // As one plain note on the day's achieved cell: each comment starts with
+    // who wrote it and when (12-hour time), the worker's first and the lead's
+    // answer after a line of "=". (The Apps Script in docs/google-sheets makes
+    // these real comments.)
     const note = ws.getCell(row + 1, 5).note;
     const text = typeof note === 'string' ? note : note.texts.map((part) => part.text).join('');
     const [first, answer, ...rest] = text.split('\n==========\n');
-    assert.match(first, /^Date 03\.03\.2026\nTask broken RSS\nTotal no\. of URLs inspected 120/);
-    assert.equal(answer, 'Good, finish the pending 24 tomorrow.');
+    const when = '\\d{1,2} [A-Z][a-z]{2}, \\d{1,2}:\\d{2} (am|pm)';
+    assert.match(first, new RegExp(`^Wasim Office · ${when}\\nDate 03\\.03\\.2026\\nTask broken RSS\\nTotal no\\. of URLs inspected 120`));
+    assert.match(answer, new RegExp(`^Tara Lead · ${when}\\nGood, finish the pending 24 tomorrow\\.$`));
     assert.equal(rest.length, 0);
-    assert.doesNotMatch(text, /Wasim Office|Tara Lead/);
 
     await wasim.delete(`/api/work/comments/${body.comment.id}`).expect(204);
     assert.equal(await WorkComment.countDocuments({ user: worker._id }), 1);

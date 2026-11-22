@@ -218,16 +218,31 @@ export function dailyTotals(entries) {
   return totals;
 }
 
-// Each day's comments as one note: the text of each, nothing added. When a
-// day has more than one (a lead's answer, say), a line of "=" keeps them
-// apart, and the Apps Script in docs/google-sheets makes the later ones
-// replies.
+// Each day's comments as one note. Each starts with who wrote it and when,
+// in 12-hour time ("Mohan Kumar Dalei · 21 Nov, 11:13 pm"), then the text:
+// once the Apps Script in docs/google-sheets turns the notes into comments,
+// they carry the name of whoever ran it, so this line keeps the writer's.
+// When a day has more than one (a lead's answer, say), a line of "=" keeps
+// them apart and the script makes the later ones replies. The app's own
+// Leave comment is just "Leave".
 export const NOTE_BREAK = '='.repeat(10);
+export const writtenAt = (value) =>
+  new Date(value).toLocaleString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: env.TIMEZONE,
+  });
 export function notesOf(comments) {
   const notes = {};
   for (const comment of comments) {
     const key = `${comment.user}|${comment.date}`;
-    notes[key] = notes[key] ? `${notes[key]}\n${NOTE_BREAK}\n${comment.text}` : comment.text;
+    const part = comment.fromLeave
+      ? comment.text
+      : `${comment.author?.name ?? 'Someone'} · ${writtenAt(comment.createdAt)}\n${comment.text}`;
+    notes[key] = notes[key] ? `${notes[key]}\n${NOTE_BREAK}\n${part}` : part;
   }
   return notes;
 }
