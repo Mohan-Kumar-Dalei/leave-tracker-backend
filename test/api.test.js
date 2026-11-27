@@ -283,7 +283,10 @@ describe('applying for leave', () => {
     assert.equal(preview.body.days, 2);
     assert.equal(preview.body.available, 3);
     assert.equal(preview.body.availableAfter, 1);
-    assert.match(preview.body.sentence, /with half days on 07\/03\/2031 \(second half\) and 10\/03\/2031 \(first half\)/);
+    assert.match(
+      preview.body.sentence,
+      /from \(07\/03\/2031 to 10\/03\/2031\): 07\/03\/2031 \(second half\), 08\/03\/2031 \(full day\) and 10\/03\/2031 \(first half\)/,
+    );
 
     // A weekend, a date outside the leave, or the same date twice is refused.
     for (const halfDays of [

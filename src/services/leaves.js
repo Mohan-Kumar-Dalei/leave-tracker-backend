@@ -6,7 +6,6 @@ import { badRequest, conflict, notFound } from '../utils/http.js';
 import { getBalance } from './balances.js';
 import { countLeaveDays, leaveDayList } from './leaveDays.js';
 
-const SESSION_WORD = { first: 'first half', second: 'second half' };
 const slash = (day) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
 
 // Shared by the live preview in the apply form and by the real submission, so
@@ -46,6 +45,9 @@ export async function assessLeave(user, input, { forAdmin = false } = {}) {
   // Days taken as a half: on a one-day leave that is its session; on a
   // longer one each must be a working day of the leave, named once.
   let halfDays = [];
+  // Each working day of a longer leave with half days, and how much of it
+  // is taken, so the mail can name the full days as well as the halves.
+  let dayParts = [];
   if (wanted.length && input.from === input.to) {
     if (wanted.length > 1 || wanted[0].date !== input.from) throw badRequest("Pick the half day from the leave's own date.");
     session = wanted[0].session;
@@ -62,6 +64,8 @@ export async function assessLeave(user, input, { forAdmin = false } = {}) {
     halfDays = [...wanted]
       .sort((a, b) => a.date.localeCompare(b.date))
       .map((half) => ({ date: parseDay(half.date), session: half.session }));
+    const parts = new Map(wanted.map((half) => [half.date, half.session]));
+    dayParts = [...list].filter(([, off]) => !off).map(([date]) => ({ date, part: parts.get(date) ?? 'full' }));
   }
 
   const days = await countLeaveDays({ from, to, session, halfDays });
@@ -85,12 +89,8 @@ export async function assessLeave(user, input, { forAdmin = false } = {}) {
     throw conflict(`${who} ${balance.available} ${leaveType.name} left for ${year}, and this needs ${days}.`);
   }
 
-  return { leaveType, holiday, from, to, days, year, session, halfDays, balance };
+  return { leaveType, holiday, from, to, days, year, session, halfDays, dayParts, balance };
 }
-
-// "03/12/2026 (first half)", for messages about a leave's half days.
-export const halfDayWords = (halfDays = []) =>
-  halfDays.map((half) => `${slash(typeof half.date === 'string' ? half.date : toDayString(half.date))} (${SESSION_WORD[half.session]})`);
 
 export function halfDaysJson(halfDays = []) {
   return halfDays.map((half) => ({ date: toDayString(half.date), session: half.session }));

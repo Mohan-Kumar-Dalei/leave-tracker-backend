@@ -35,24 +35,42 @@ function nextDay(day) {
   return date.toISOString().slice(0, 10);
 }
 
-const HALF_WORD = { first: 'first half', second: 'second half' };
+const PART_WORD = { full: 'full day', first: 'first half', second: 'second half' };
 
-// ", with a half day on 03/12/2026 (first half)" for a longer leave with
-// half days in it.
-function halvesPhrase(halfDays = []) {
-  if (!halfDays.length) return '';
-  const each = halfDays.map((half) => `${slash(half.date)} (${HALF_WORD[half.session]})`);
-  const list = each.length === 1 ? each[0] : `${each.slice(0, -1).join(', ')} and ${each.at(-1)}`;
-  return `, with ${each.length === 1 ? 'a half day' : 'half days'} on ${list}`;
+const andList = (each) => (each.length === 1 ? each[0] : `${each.slice(0, -1).join(', ')} and ${each.at(-1)}`);
+
+// ": 27/11/2026 (first half), 28/11/2026 (full day) and 30/11/2026 (second
+// half)" for a longer leave with half days: every working day in order, with
+// full days next to each other said as one stretch.
+function partsPhrase(dayParts) {
+  const runs = [];
+  for (const item of dayParts) {
+    const last = runs.at(-1);
+    if (item.part === 'full' && last?.part === 'full') last.to = item.date;
+    else runs.push({ part: item.part, from: item.date, to: item.date });
+  }
+  return `: ${andList(
+    runs.map((run) =>
+      run.from === run.to ? `${slash(run.from)} (${PART_WORD[run.part]})` : `${slash(run.from)} to ${slash(run.to)} (full days)`,
+    ),
+  )}`;
 }
 
-function datesPhrase({ from, to, session, halfDays }) {
+// Without the day list (a saved leave being cancelled), the half days alone.
+function halvesPhrase(halfDays = []) {
+  if (!halfDays.length) return '';
+  const each = halfDays.map((half) => `${slash(half.date)} (${PART_WORD[half.session]})`);
+  return `, with ${each.length === 1 ? 'a half day' : 'half days'} on ${andList(each)}`;
+}
+
+function datesPhrase({ from, to, session, halfDays, dayParts }) {
   if (from === to) {
     const half = session === 'first' ? ', first half' : session === 'second' ? ', second half' : '';
     return `on (${slash(from)}${half})`;
   }
-  if (nextDay(from) === to) return `on (${slash(from)} and ${slash(to)})${halvesPhrase(halfDays)}`;
-  return `from (${slash(from)} to ${slash(to)})${halvesPhrase(halfDays)}`;
+  const detail = halfDays?.length && dayParts?.length ? partsPhrase(dayParts) : halvesPhrase(halfDays);
+  if (nextDay(from) === to) return `on (${slash(from)} and ${slash(to)})${detail}`;
+  return `from (${slash(from)} to ${slash(to)})${detail}`;
 }
 
 // "Personal work." becomes "due to personal work". A reason that already

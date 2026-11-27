@@ -68,8 +68,8 @@ router.get('/days', validate({ query: z.object({ from: day, to: day }) }), async
 });
 
 router.post('/preview', validate({ body: previewSchema }), async (req, res) => {
-  const { days, balance, leaveType, session, halfDays } = await assessLeave(req.user, req.valid.body);
-  const leave = { ...req.valid.body, session, halfDays: halfDaysJson(halfDays), days };
+  const { days, balance, leaveType, session, halfDays, dayParts } = await assessLeave(req.user, req.valid.body);
+  const leave = { ...req.valid.body, session, halfDays: halfDaysJson(halfDays), dayParts, days };
   res.json({
     days,
     tracksBalance: leaveType.tracksBalance,
@@ -88,7 +88,7 @@ router.post('/', applyLimiter, validate({ body: applySchema }), async (req, res)
     throw badRequest(`Write your reason in place of ${REASON_PLACEHOLDER}.`);
   }
 
-  const { leaveType, holiday, from, to, days, year, session, halfDays } = await assessLeave(req.user, body);
+  const { leaveType, holiday, from, to, days, year, session, halfDays, dayParts } = await assessLeave(req.user, body);
 
   // The request goes to whoever decides it: the assistant manager for an
   // employee, the manager for the assistant manager, HR for the manager.
@@ -134,7 +134,7 @@ router.post('/', applyLimiter, validate({ body: applySchema }), async (req, res)
     ...applicationMail({
       employee: req.user,
       admins: mailTo,
-      leave: leaveJson,
+      leave: { ...leaveJson, dayParts },
       typeName: leaveType.name,
     }),
     messageId: leave.mailMessageId,
