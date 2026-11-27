@@ -2383,6 +2383,44 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     assert.equal(typeof note === 'string' ? note : note.texts.map((part) => part.text).join(''), 'Leave');
   });
 
+  it('lets leads keep what can come of each work type, and the AM set the sheet order', async () => {
+    const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const first = await makeUser({ name: 'Wasim Office', department: 'Content Integration', employeeId: 'T-0001' });
+    const second = await makeUser({ name: 'Pritik Nayak', department: 'Content Integration', employeeId: 'T-0002' });
+    const third = await makeUser({ name: 'Mohan Dalei', department: 'Content Integration', employeeId: 'T-0003' });
+    const stranger = await makeUser({ name: 'Ops Person', department: 'Ops' });
+    await Department.create({ name: 'Content Integration', admins: [am._id], workTracker: true });
+    const boss = await signIn(am);
+    const tara = await signIn(lead);
+    const wasim = await signIn(first);
+
+    // What can come of Broken RSS: a team lead keeps the list, each name once.
+    const types = (await tara.get('/api/work/types').expect(200)).body.items;
+    const broken = types.find((type) => type.name === 'Broken RSS');
+    await wasim.patch(`/api/work/types/${broken.id}`).send({ outcomes: ['Fixed'] }).expect(403);
+    await tara
+      .patch(`/api/work/types/${broken.id}`)
+      .send({ outcomes: ['Fixed', 'Webpage Issue', 'fixed', 'Working Fine', 'Highlight To Tech'] })
+      .expect(200);
+    let sheet = (await wasim.get('/api/work/sheet').expect(200)).body;
+    assert.deepEqual(sheet.types.find((type) => type.name === 'Broken RSS').outcomes, ['Fixed', 'Webpage Issue', 'Working Fine', 'Highlight To Tech']);
+    assert.deepEqual(sheet.types.find((type) => type.name === 'Sourcing').outcomes, []);
+
+    // The sheet's order: by employee ID until the AM sets one.
+    const names = (body) => body.people.map((person) => person.name).filter((name) => ['Wasim Office', 'Pritik Nayak', 'Mohan Dalei'].includes(name));
+    assert.deepEqual(names(sheet), ['Wasim Office', 'Pritik Nayak', 'Mohan Dalei']);
+    const everyone = sheet.people.map((person) => person.id);
+    const wanted = [am.id, lead.id, first.id, third.id, second.id];
+    assert.deepEqual([...everyone].sort(), [...wanted].sort());
+    await wasim.put('/api/work/order').send({ ids: wanted }).expect(403);
+    await boss.put('/api/work/order').send({ ids: [...wanted, stranger.id] }).expect(400);
+    await boss.put('/api/work/order').send({ ids: wanted }).expect(200);
+    sheet = (await wasim.get('/api/work/sheet').expect(200)).body;
+    assert.deepEqual(sheet.people.map((person) => person.id), wanted);
+    assert.deepEqual(names(sheet), ['Wasim Office', 'Mohan Dalei', 'Pritik Nayak']);
+  });
+
   it('keeps each department to its own work types', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Content Integration', designation: 'Manager' });
     const ciAm = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });

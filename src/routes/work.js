@@ -162,6 +162,52 @@ router.delete('/types/:id', validate({ params: idParams }), async (req, res) => 
   broadcastChange();
 });
 
+// What can come of a kind of work (Fixed, Working fine...): a team lead,
+// assistant manager or manager of its department keeps the list.
+router.patch(
+  '/types/:id',
+  validate({
+    params: idParams,
+    body: z.strictObject({ outcomes: z.array(z.string().trim().min(1, 'Name it, like Fixed').max(40)).max(40) }),
+  }),
+  async (req, res) => {
+    const type = await WorkType.findById(req.valid.params.id);
+    if (!type) throw notFound('That work type was not found.');
+    const department = await pickDepartment(req.user, type.department);
+    const sheet = await sheetFor(req.user, { department, month: thisMonth() });
+    if (!sheet.canLead) throw forbidden('Only a team lead, assistant manager or manager changes what can come of the work.');
+    // Each once, in the order given, whatever the case.
+    const seen = new Set();
+    type.outcomes = req.valid.body.outcomes.filter((name) => {
+      const key = name.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    await type.save();
+    res.json({ type });
+    broadcastChange();
+  },
+);
+
+// The order of the people on the team sheet, set by the department's
+// assistant manager or a manager: everyone in it, top to bottom.
+router.put(
+  '/order',
+  validate({ body: z.strictObject({ department: z.string().trim().max(60).optional(), ids: z.array(objectId).min(1).max(500) }) }),
+  async (req, res) => {
+    await assertManagesTypes(req.user);
+    const department = await pickDepartment(req.user, req.valid.body.department);
+    const sheet = await sheetFor(req.user, { department, month: thisMonth() });
+    const members = new Set(sheet.people.map((person) => person.id));
+    const ids = [...new Set(req.valid.body.ids)];
+    if (ids.some((id) => !members.has(id))) throw badRequest('Everyone in the order must be in this department.');
+    await User.bulkWrite(ids.map((id, index) => ({ updateOne: { filter: { _id: id }, update: { $set: { sheetOrder: index + 1 } } } })));
+    res.json({ saved: ids.length });
+    broadcastChange();
+  },
+);
+
 // The work type a name stands for in a department, as it is written there.
 async function typeNamed(name, department) {
   if (!name) return null;

@@ -63,7 +63,7 @@ export async function sheetFor(viewer, { department, month }) {
   const rankOf = await ranker();
   const people = await User.find({ ...memberFilter, isActive: true, ...peopleIn([department]) })
     .collation({ locale: 'en', strength: 2 })
-    .select('name employeeId designation role workFromHome teamLead reportsTo department');
+    .select('name employeeId designation role workFromHome teamLead reportsTo department sheetOrder');
   const reportedTo = new Set(people.map((person) => String(person.reportsTo ?? '')).filter(Boolean));
   const isLead = (person) => Boolean(person.teamLead) || reportedTo.has(person.id);
 
@@ -80,7 +80,15 @@ export async function sheetFor(viewer, { department, month }) {
 
   const ordered = people
     .map((person) => ({ person, rank: rankOf(person), lead: isLead(person) }))
-    .sort((a, b) => b.rank - a.rank || Number(b.lead) - Number(a.lead) || a.person.employeeId.localeCompare(b.person.employeeId));
+    .sort(
+      (a, b) =>
+        // The order the assistant manager set comes first; then by rank, team
+        // leads, and employee ID, as before.
+        (a.person.sheetOrder ?? Infinity) - (b.person.sheetOrder ?? Infinity) ||
+        b.rank - a.rank ||
+        Number(b.lead) - Number(a.lead) ||
+        a.person.employeeId.localeCompare(b.person.employeeId),
+    );
 
   const ids = people.map((person) => person._id);
   const [entries, holidays, leaves, comments] = await Promise.all([
@@ -195,7 +203,7 @@ export async function sheetFor(viewer, { department, month }) {
       })),
     ],
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
-    types: (await workTypes(department)).map((type) => ({ id: type.id, name: type.name })),
+    types: (await workTypes(department)).map((type) => ({ id: type.id, name: type.name, outcomes: type.outcomes ?? [] })),
     canLead: viewerIsLead,
     // Assistant managers and managers add and remove work types.
     canManageTypes: viewerRank >= 1,

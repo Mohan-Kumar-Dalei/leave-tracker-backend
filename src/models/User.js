@@ -44,6 +44,9 @@ const userSchema = new mongoose.Schema(
     // Made a team lead by their manager or assistant manager; others in the
     // department can then report to them.
     teamLead: { type: Boolean, default: false },
+    // Where the person's rows sit on the work tracker's team sheet, as the
+    // assistant manager arranged them (lowest first; unset ones after).
+    sheetOrder: { type: Number, default: null },
     // Works from home, shown as a tag in the department tree.
     workFromHome: { type: Boolean, default: false },
 

@@ -10,6 +10,9 @@ const workTypeSchema = new mongoose.Schema(
     department: { type: String, required: true, trim: true, maxlength: 60 },
     name: { type: String, required: true, trim: true, maxlength: 60 },
     order: { type: Number, default: 0 },
+    // What can come of this kind of work (Fixed, Working fine...), offered to
+    // the team when they count their day. Leads keep the list.
+    outcomes: { type: [{ type: String, trim: true, maxlength: 40 }], default: [] },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
   {
