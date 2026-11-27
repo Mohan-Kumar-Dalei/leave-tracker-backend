@@ -14,6 +14,18 @@ const leaveSchema = new mongoose.Schema(
     from: { type: Date, required: true },
     to: { type: Date, required: true },
     session: { type: String, enum: ['full', 'first', 'second'], default: 'full' },
+    // The days of a longer leave taken as half days (the rest are full days).
+    // A one-day leave says its half in session instead.
+    halfDays: {
+      type: [
+        {
+          _id: false,
+          date: { type: Date, required: true },
+          session: { type: String, enum: ['first', 'second'], required: true },
+        },
+      ],
+      default: undefined,
+    },
     days: { type: Number, required: true, min: 0.5 },
     year: { type: Number, required: true },
     reason: { type: String, required: true, trim: true, maxlength: 500 },
@@ -42,6 +54,7 @@ const leaveSchema = new mongoose.Schema(
         ret.id = ret._id.toString();
         ret.from = toDayString(ret.from);
         ret.to = toDayString(ret.to);
+        if (ret.halfDays) ret.halfDays = ret.halfDays.map((half) => ({ date: toDayString(half.date), session: half.session }));
         delete ret._id;
         delete ret.__v;
         delete ret.mailMessageId;

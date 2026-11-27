@@ -4,7 +4,8 @@ import env from '../config/env.js';
 import { applyLimiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 import Leave from '../models/Leave.js';
-import { assessLeave } from '../services/leaves.js';
+import { leaveDayList } from '../services/leaveDays.js';
+import { assessLeave, halfDaysJson } from '../services/leaves.js';
 import { cleanAddresses } from '../services/contacts.js';
 import {
   applicationDraft,
@@ -18,7 +19,7 @@ import { newMessageId, sendMail } from '../services/mail.js';
 import { range } from '../services/mailTemplates.js';
 import { broadcastChange, notifyUsers } from '../services/notify.js';
 import { canReview, reviewersFor } from '../services/scope.js';
-import { todayString, toDayString } from '../utils/dates.js';
+import { parseDay, todayString, toDayString } from '../utils/dates.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { day, email, idParams, objectId } from '../utils/schemas.js';
 
@@ -29,6 +30,11 @@ const applyFields = {
   from: day,
   to: day,
   session: z.enum(['full', 'first', 'second']).default('full'),
+  // Days of the leave taken as half days; the rest are full days.
+  halfDays: z
+    .array(z.strictObject({ date: day, session: z.enum(['first', 'second']) }))
+    .max(200)
+    .optional(),
 };
 
 const previewSchema = z.strictObject(applyFields);
@@ -51,12 +57,24 @@ const applySchema = z
   })
   .refine((body) => body.reason || body.message, { message: 'Write the mail for your admin.', path: ['message'] });
 
+// Every date from the first day to the last, with the weekends and public
+// holidays marked, for the apply form's day-by-day list.
+router.get('/days', validate({ query: z.object({ from: day, to: day }) }), async (req, res) => {
+  const from = parseDay(req.valid.query.from);
+  const to = parseDay(req.valid.query.to);
+  if (to < from) throw badRequest('The end date cannot be before the start date.');
+  if (from.getUTCFullYear() !== to.getUTCFullYear()) throw badRequest('A leave cannot cross into the next year.');
+  res.json({ items: await leaveDayList({ from, to }) });
+});
+
 router.post('/preview', validate({ body: previewSchema }), async (req, res) => {
-  const { days, balance, leaveType } = await assessLeave(req.user, req.valid.body);
-  const leave = { ...req.valid.body, days };
+  const { days, balance, leaveType, session, halfDays } = await assessLeave(req.user, req.valid.body);
+  const leave = { ...req.valid.body, session, halfDays: halfDaysJson(halfDays), days };
   res.json({
     days,
     tracksBalance: leaveType.tracksBalance,
+    // What is left now, and after this request, as the form's balance shows it.
+    available: leaveType.tracksBalance ? balance.available : null,
     availableAfter: leaveType.tracksBalance ? balance.available - days : null,
     // The apply form builds the mail from these and swaps the sentence when the dates change.
     sentence: requestSentence(leave, leaveType.name),
@@ -70,7 +88,7 @@ router.post('/', applyLimiter, validate({ body: applySchema }), async (req, res)
     throw badRequest(`Write your reason in place of ${REASON_PLACEHOLDER}.`);
   }
 
-  const { leaveType, holiday, from, to, days, year, session } = await assessLeave(req.user, body);
+  const { leaveType, holiday, from, to, days, year, session, halfDays } = await assessLeave(req.user, body);
 
   // The request goes to whoever decides it: the assistant manager for an
   // employee, the manager for the assistant manager, HR for the manager.
@@ -79,9 +97,7 @@ router.post('/', applyLimiter, validate({ body: applySchema }), async (req, res)
   // The employee may change To and CC. Without a choice, the admins get it.
   const chosenTo = body.mailTo ? cleanAddresses(body.mailTo, [req.user.email]) : undefined;
   if (chosenTo && chosenTo.length === 0) throw badRequest('Add at least one person other than you in To.');
-  const cc = body.cc
-    ? cleanAddresses(body.cc, [req.user.email, ...(chosenTo ?? mailTo.map((admin) => admin.email))])
-    : undefined;
+  const cc = body.cc ? cleanAddresses(body.cc, [req.user.email, ...(chosenTo ?? mailTo.map((admin) => admin.email))]) : undefined;
 
   const leave = await Leave.create({
     user: req.user.id,
@@ -90,6 +106,7 @@ router.post('/', applyLimiter, validate({ body: applySchema }), async (req, res)
     from,
     to,
     session,
+    halfDays: halfDays.length ? halfDays : undefined,
     days,
     year,
     reason: body.reason ?? reasonFromLetter(body.message),
@@ -104,15 +121,12 @@ router.post('/', applyLimiter, validate({ body: applySchema }), async (req, res)
 
   const leaveJson = leave.toJSON();
 
-  await notifyUsers(
-    req.user.hidden ? [] : reviewers.map((admin) => admin.id),
-    {
-      kind: 'request',
-      title: `${req.user.name} asked for ${days} ${days === 1 ? 'day' : 'days'} of leave`,
-      body: `${leaveType.name}, ${range(leaveJson)}`,
-      link: '/admin/requests?status=pending',
-    },
-  );
+  await notifyUsers(req.user.hidden ? [] : reviewers.map((admin) => admin.id), {
+    kind: 'request',
+    title: `${req.user.name} asked for ${days} ${days === 1 ? 'day' : 'days'} of leave`,
+    body: `${leaveType.name}, ${range(leaveJson)}`,
+    link: '/admin/requests?status=pending',
+  });
 
   broadcastChange();
 
@@ -162,15 +176,12 @@ router.patch('/:id/cancel', validate({ params: idParams }), async (req, res) => 
   const adminIds = admins.map((admin) => admin.id);
   const cancelledByAdmin = !isOwner;
 
-  await notifyUsers(
-    cancelledByAdmin ? [leave.user.id] : adminIds.filter((id) => id !== req.user.id),
-    {
-      kind: 'cancellation',
-      title: cancelledByAdmin ? 'An admin cancelled your leave' : `${leave.user.name} cancelled a leave`,
-      body: `${leave.leaveType.name}, ${range(updated.toJSON())}`,
-      link: cancelledByAdmin ? '/requests' : '/admin/requests',
-    },
-  );
+  await notifyUsers(cancelledByAdmin ? [leave.user.id] : adminIds.filter((id) => id !== req.user.id), {
+    kind: 'cancellation',
+    title: cancelledByAdmin ? 'An admin cancelled your leave' : `${leave.user.name} cancelled a leave`,
+    body: `${leave.leaveType.name}, ${range(updated.toJSON())}`,
+    link: cancelledByAdmin ? '/requests' : '/admin/requests',
+  });
 
   broadcastChange();
 

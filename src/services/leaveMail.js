@@ -13,12 +13,7 @@ const replySubject = (leave) => `Re: ${subjectOf(leave)}`;
 export const REASON_PLACEHOLDER = '[reason]';
 
 const escapeHtml = (value = '') =>
-  String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
@@ -40,13 +35,24 @@ function nextDay(day) {
   return date.toISOString().slice(0, 10);
 }
 
-function datesPhrase({ from, to, session }) {
+const HALF_WORD = { first: 'first half', second: 'second half' };
+
+// ", with a half day on 03/12/2026 (first half)" for a longer leave with
+// half days in it.
+function halvesPhrase(halfDays = []) {
+  if (!halfDays.length) return '';
+  const each = halfDays.map((half) => `${slash(half.date)} (${HALF_WORD[half.session]})`);
+  const list = each.length === 1 ? each[0] : `${each.slice(0, -1).join(', ')} and ${each.at(-1)}`;
+  return `, with ${each.length === 1 ? 'a half day' : 'half days'} on ${list}`;
+}
+
+function datesPhrase({ from, to, session, halfDays }) {
   if (from === to) {
     const half = session === 'first' ? ', first half' : session === 'second' ? ', second half' : '';
     return `on (${slash(from)}${half})`;
   }
-  if (nextDay(from) === to) return `on (${slash(from)} and ${slash(to)})`;
-  return `from (${slash(from)} to ${slash(to)})`;
+  if (nextDay(from) === to) return `on (${slash(from)} and ${slash(to)})${halvesPhrase(halfDays)}`;
+  return `from (${slash(from)} to ${slash(to)})${halvesPhrase(halfDays)}`;
 }
 
 // "Personal work." becomes "due to personal work". A reason that already
@@ -60,8 +66,7 @@ function reasonPhrase(reason) {
 
 const firstName = (name = '') => name.trim().split(/\s+/)[0];
 
-export const designationOf = (person) =>
-  person.designation || (person.role === 'admin' ? '' : env.DEFAULT_DESIGNATION);
+export const designationOf = (person) => person.designation || (person.role === 'admin' ? '' : env.DEFAULT_DESIGNATION);
 
 /* Text the employee and the admin start from */
 
@@ -147,16 +152,20 @@ export function standardSignatureHtml(person) {
   const role = roleLine(person);
   const blue = `color:rgb(0, 114, 195);text-decoration:none;${FONT}`;
 
-  return `<table width="100%" cellspacing="0" cellpadding="0" style="font-style:normal;font-weight:400;background-color:rgb(255, 255, 255);color:rgb(32, 33, 36);${FONT};width:554px"><tbody><tr>`
-    + `<td width="132" style="margin:0px;padding-right:16px"><a href="${escapeHtml(SIGNATURE.siteUrl)}" style="color:rgb(17, 85, 204);text-decoration:none" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(SIGNATURE.logoUrl)}" alt="logo contify" width="132" height="auto" /></a></td>`
-    + `<td style="margin:7px 0px 0px;border-left:1px solid rgb(224, 224, 224);width:1px;height:90px;display:inline-block;padding-right:12px"><br /></td>`
-    + `<td style="margin:0px">`
-    + `<p style="margin:0px 0px 2px;color:rgb(22, 22, 22);font-size:16px;line-height:18px;font-weight:400;${FONT};padding:0px">${escapeHtml(person.name)}<br /></p>`
-    + (role ? `<p style="margin:0px 0px 8px;color:rgb(22, 22, 22);font-size:12px;line-height:14px;font-weight:300;${FONT}">${escapeHtml(role)}</p>` : '')
-    + `<p style="margin:0px 0px 8px;color:rgb(111, 111, 111);font-size:14px;line-height:16px;font-weight:400;${FONT}">${contact}</p>`
-    + `<p style="margin:0px 0px 8px;color:rgb(168, 168, 168);font-size:14px;line-height:16px;${FONT};font-weight:400;text-decoration:none"><a href="${escapeHtml(SIGNATURE.trialUrl)}" style="${blue}" target="_blank" rel="noopener noreferrer">Free trial</a> • <a href="${escapeHtml(SIGNATURE.demoUrl)}" style="${blue}" target="_blank" rel="noopener noreferrer">Watch a demo</a></p>`
-    + `<p style="margin:0px;color:rgb(111, 111, 111);font-size:14px;line-height:16px;font-weight:400;${FONT}"><a href="${escapeHtml(SIGNATURE.linkedinUrl)}" style="color:rgb(111, 111, 111);text-decoration:none" target="_blank" rel="noopener noreferrer">Follow us for the latest updates <img alt="Linked In icon" src="${escapeHtml(SIGNATURE.linkedinIcon)}" width="auto" height="15" style="height:15px;vertical-align:bottom" /></a></p>`
-    + `</td></tr></tbody></table>`;
+  return (
+    `<table width="100%" cellspacing="0" cellpadding="0" style="font-style:normal;font-weight:400;background-color:rgb(255, 255, 255);color:rgb(32, 33, 36);${FONT};width:554px"><tbody><tr>` +
+    `<td width="132" style="margin:0px;padding-right:16px"><a href="${escapeHtml(SIGNATURE.siteUrl)}" style="color:rgb(17, 85, 204);text-decoration:none" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(SIGNATURE.logoUrl)}" alt="logo contify" width="132" height="auto" /></a></td>` +
+    `<td style="margin:7px 0px 0px;border-left:1px solid rgb(224, 224, 224);width:1px;height:90px;display:inline-block;padding-right:12px"><br /></td>` +
+    `<td style="margin:0px">` +
+    `<p style="margin:0px 0px 2px;color:rgb(22, 22, 22);font-size:16px;line-height:18px;font-weight:400;${FONT};padding:0px">${escapeHtml(person.name)}<br /></p>` +
+    (role
+      ? `<p style="margin:0px 0px 8px;color:rgb(22, 22, 22);font-size:12px;line-height:14px;font-weight:300;${FONT}">${escapeHtml(role)}</p>`
+      : '') +
+    `<p style="margin:0px 0px 8px;color:rgb(111, 111, 111);font-size:14px;line-height:16px;font-weight:400;${FONT}">${contact}</p>` +
+    `<p style="margin:0px 0px 8px;color:rgb(168, 168, 168);font-size:14px;line-height:16px;${FONT};font-weight:400;text-decoration:none"><a href="${escapeHtml(SIGNATURE.trialUrl)}" style="${blue}" target="_blank" rel="noopener noreferrer">Free trial</a> • <a href="${escapeHtml(SIGNATURE.demoUrl)}" style="${blue}" target="_blank" rel="noopener noreferrer">Watch a demo</a></p>` +
+    `<p style="margin:0px;color:rgb(111, 111, 111);font-size:14px;line-height:16px;font-weight:400;${FONT}"><a href="${escapeHtml(SIGNATURE.linkedinUrl)}" style="color:rgb(111, 111, 111);text-decoration:none" target="_blank" rel="noopener noreferrer">Follow us for the latest updates <img alt="Linked In icon" src="${escapeHtml(SIGNATURE.linkedinIcon)}" width="auto" height="15" style="height:15px;vertical-align:bottom" /></a></p>` +
+    `</td></tr></tbody></table>`
+  );
 }
 
 // A signature the person pasted wins over the standard one. It was cleaned on
@@ -297,8 +306,7 @@ export function decisionMail({ employee, reviewer, leave, decision, reply, note,
     ? {
         at: leave.createdAt ?? new Date(),
         from: employee,
-        text:
-          leave.message || applicationDraft({ employee, leave, typeName: leave.leaveType?.name, reason: leave.reason }),
+        text: leave.message || applicationDraft({ employee, leave, typeName: leave.leaveType?.name, reason: leave.reason }),
       }
     : null;
   return {

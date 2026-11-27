@@ -94,7 +94,9 @@ export async function sheetFor(viewer, { department, month }) {
   const [entries, holidays, leaves, comments] = await Promise.all([
     WorkEntry.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).sort({ date: 1, task: 1 }),
     Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('name date'),
-    Leave.find({ user: { $in: ids }, status: 'approved', from: { $lte: end }, to: { $gte: start } }).select('user from to session'),
+    Leave.find({ user: { $in: ids }, status: 'approved', from: { $lte: end }, to: { $gte: start } }).select(
+      'user from to session halfDays',
+    ),
     WorkComment.find({ user: { $in: ids }, date: { $gte: start, $lte: end } })
       .sort({ createdAt: 1 })
       .populate('author', 'name'),
@@ -105,11 +107,12 @@ export async function sheetFor(viewer, { department, month }) {
   const closed = new Set(holidays.map((holiday) => toDayString(holiday.date)));
   const away = {};
   for (const leave of leaves) {
+    const halves = new Set((leave.halfDays ?? []).map((half) => toDayString(half.date)));
     for (let day = new Date(leave.from); day <= leave.to; day = new Date(day.getTime() + 86400000)) {
       if (day < start || day > end || day.getUTCDay() === 0 || closed.has(toDayString(day))) continue;
       const key = String(leave.user);
       away[key] ??= {};
-      away[key][toDayString(day)] = leave.session === 'full' ? 'full' : 'half';
+      away[key][toDayString(day)] = leave.session === 'full' && !halves.has(toDayString(day)) ? 'full' : 'half';
     }
   }
   // A full day of leave counts as nothing to do and nothing done: 0 for the

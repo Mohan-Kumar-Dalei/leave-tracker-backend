@@ -259,6 +259,60 @@ describe('applying for leave', () => {
     assert.equal(preview.status, 400);
   });
 
+  it('takes chosen days of a longer leave as half days', async () => {
+    const agent = await signIn(await makeUser());
+    // Fri 7 to Mon 10 Mar 2031: Fri, Sat and Mon are working days, Sunday is off.
+    const days = (await agent.get('/api/leaves/days?from=2031-03-07&to=2031-03-10').expect(200)).body.items;
+    assert.deepEqual(
+      days.map((item) => [item.date, item.off]),
+      [
+        ['2031-03-07', null],
+        ['2031-03-08', null],
+        ['2031-03-09', 'Weekend'],
+        ['2031-03-10', null],
+      ],
+    );
+    const halves = [
+      { date: '2031-03-10', session: 'first' },
+      { date: '2031-03-07', session: 'second' },
+    ];
+    const preview = await agent
+      .post('/api/leaves/preview')
+      .send({ leaveTypeId: casual.id, from: '2031-03-07', to: '2031-03-10', halfDays: halves })
+      .expect(200);
+    assert.equal(preview.body.days, 2);
+    assert.equal(preview.body.available, 3);
+    assert.equal(preview.body.availableAfter, 1);
+    assert.match(preview.body.sentence, /with half days on 07\/03\/2031 \(second half\) and 10\/03\/2031 \(first half\)/);
+
+    // A weekend, a date outside the leave, or the same date twice is refused.
+    for (const halfDays of [
+      [{ date: '2031-03-09', session: 'first' }],
+      [{ date: '2031-03-11', session: 'first' }],
+      [
+        { date: '2031-03-07', session: 'first' },
+        { date: '2031-03-07', session: 'second' },
+      ],
+    ]) {
+      await apply(agent, { from: '2031-03-07', to: '2031-03-10', halfDays }).expect(400);
+    }
+
+    const leave = (await apply(agent, { from: '2031-03-07', to: '2031-03-10', halfDays: halves }).expect(201)).body.leave;
+    assert.equal(leave.days, 2);
+    assert.deepEqual(leave.halfDays, [
+      { date: '2031-03-07', session: 'second' },
+      { date: '2031-03-10', session: 'first' },
+    ]);
+
+    // On a one-day leave the half is its session.
+    const one = (
+      await apply(agent, { from: '2031-03-12', to: '2031-03-12', halfDays: [{ date: '2031-03-12', session: 'second' }] }).expect(201)
+    ).body.leave;
+    assert.equal(one.days, 0.5);
+    assert.equal(one.session, 'second');
+    assert.equal(one.halfDays, undefined);
+  });
+
   it('counts Saturday as a working day', async () => {
     const agent = await signIn(await makeUser());
     const saturday = await apply(agent, { from: '2031-03-08', to: '2031-03-08' }).expect(201);
@@ -2357,7 +2411,10 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const entry = sheet.entries.find((item) => item.user === worker.id && item.date === '2031-03-04');
     assert.deepEqual([entry.target, entry.achieved], [0, 0]);
     const said = sheet.comments.filter((item) => item.user === worker.id && item.date === '2031-03-04');
-    assert.deepEqual(said.map((item) => [item.text, item.fromLeave, item.mine]), [['Leave', true, false]]);
+    assert.deepEqual(
+      said.map((item) => [item.text, item.fromLeave, item.mine]),
+      [['Leave', true, false]],
+    );
     // What is stored stays, so a cancelled leave brings the target back.
     assert.equal((await WorkEntry.findOne({ user: worker._id })).target, 50);
 
@@ -2398,26 +2455,41 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     // What can come of Broken RSS: a team lead keeps the list, each name once.
     const types = (await tara.get('/api/work/types').expect(200)).body.items;
     const broken = types.find((type) => type.name === 'Broken RSS');
-    await wasim.patch(`/api/work/types/${broken.id}`).send({ outcomes: ['Fixed'] }).expect(403);
+    await wasim
+      .patch(`/api/work/types/${broken.id}`)
+      .send({ outcomes: ['Fixed'] })
+      .expect(403);
     await tara
       .patch(`/api/work/types/${broken.id}`)
       .send({ outcomes: ['Fixed', 'Webpage Issue', 'fixed', 'Working Fine', 'Highlight To Tech'] })
       .expect(200);
     let sheet = (await wasim.get('/api/work/sheet').expect(200)).body;
-    assert.deepEqual(sheet.types.find((type) => type.name === 'Broken RSS').outcomes, ['Fixed', 'Webpage Issue', 'Working Fine', 'Highlight To Tech']);
+    assert.deepEqual(sheet.types.find((type) => type.name === 'Broken RSS').outcomes, [
+      'Fixed',
+      'Webpage Issue',
+      'Working Fine',
+      'Highlight To Tech',
+    ]);
     assert.deepEqual(sheet.types.find((type) => type.name === 'Sourcing').outcomes, []);
 
     // The sheet's order: by employee ID until the AM sets one.
-    const names = (body) => body.people.map((person) => person.name).filter((name) => ['Wasim Office', 'Pritik Nayak', 'Mohan Dalei'].includes(name));
+    const names = (body) =>
+      body.people.map((person) => person.name).filter((name) => ['Wasim Office', 'Pritik Nayak', 'Mohan Dalei'].includes(name));
     assert.deepEqual(names(sheet), ['Wasim Office', 'Pritik Nayak', 'Mohan Dalei']);
     const everyone = sheet.people.map((person) => person.id);
     const wanted = [am.id, lead.id, first.id, third.id, second.id];
     assert.deepEqual([...everyone].sort(), [...wanted].sort());
     await wasim.put('/api/work/order').send({ ids: wanted }).expect(403);
-    await boss.put('/api/work/order').send({ ids: [...wanted, stranger.id] }).expect(400);
+    await boss
+      .put('/api/work/order')
+      .send({ ids: [...wanted, stranger.id] })
+      .expect(400);
     await boss.put('/api/work/order').send({ ids: wanted }).expect(200);
     sheet = (await wasim.get('/api/work/sheet').expect(200)).body;
-    assert.deepEqual(sheet.people.map((person) => person.id), wanted);
+    assert.deepEqual(
+      sheet.people.map((person) => person.id),
+      wanted,
+    );
     assert.deepEqual(names(sheet), ['Wasim Office', 'Mohan Dalei', 'Pritik Nayak']);
   });
 
@@ -2453,15 +2525,27 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     assert.equal(names((await boss.get('/api/work/types?department=Content Integration').expect(200)).body).length, 3);
     const sheet = (await boss.get('/api/work/sheet?department=Ops').expect(200)).body;
     assert.equal(sheet.department, 'Ops');
-    assert.deepEqual(sheet.types.map((type) => type.name), ['Snapshot', 'Sourcing']);
+    assert.deepEqual(
+      sheet.types.map((type) => type.name),
+      ['Snapshot', 'Sourcing'],
+    );
     assert.ok(sheet.departments.includes('Content Integration') && sheet.departments.includes('Ops'));
     await boss.get('/api/work/sheet.xlsx?department=Ops').expect(200);
 
     // Work is given only in a kind the person's department has.
     const day = { users: [opsWorker.id], from: '2026-03-03', to: '2026-03-03', lines: [{ target: 5 }] };
-    await lead.post('/api/work/targets').send({ ...day, category: 'Snapshot' }).expect(200);
-    await lead.post('/api/work/targets').send({ ...day, category: 'Broken RSS' }).expect(400);
+    await lead
+      .post('/api/work/targets')
+      .send({ ...day, category: 'Snapshot' })
+      .expect(200);
+    await lead
+      .post('/api/work/targets')
+      .send({ ...day, category: 'Broken RSS' })
+      .expect(400);
     // And one department at a time.
-    await boss.post('/api/work/targets').send({ ...day, users: [opsWorker.id, ciWorker.id], category: 'Sourcing' }).expect(400);
+    await boss
+      .post('/api/work/targets')
+      .send({ ...day, users: [opsWorker.id, ciWorker.id], category: 'Sourcing' })
+      .expect(400);
   });
 });

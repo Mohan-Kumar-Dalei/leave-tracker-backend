@@ -43,6 +43,8 @@ router.get('/', async (req, res) => {
         from: toDayString(leave.from),
         to: toDayString(leave.to),
         session: leave.session,
+        // Today's half, when today is a half day of a longer leave.
+        today: leave.halfDays?.find((half) => toDayString(half.date) === today)?.session ?? null,
       },
     ]),
   );
@@ -57,8 +59,7 @@ router.get('/', async (req, res) => {
       phone: person.phone,
       avatarUrl: person.avatarUrl,
       role: person.role,
-      designation:
-        person.designation || (owner ? 'HR' : person.role === 'admin' ? 'Admin' : env.DEFAULT_DESIGNATION),
+      designation: person.designation || (owner ? 'HR' : person.role === 'admin' ? 'Admin' : env.DEFAULT_DESIGNATION),
       department: owner ? HR_DEPARTMENT : person.department || env.DEFAULT_DEPARTMENT,
       location: env.COMPANY_LOCATION,
       reportsTo: owner || !person.reportsTo ? null : String(person.reportsTo),
@@ -111,8 +112,8 @@ router.get('/', async (req, res) => {
     const above = managedHere
       ? hr
       : member.id === head.assistant?.id || isAssistant(member)
-        ? head.manager ?? hr
-        : head.assistant ?? head.manager ?? hr;
+        ? (head.manager ?? hr)
+        : (head.assistant ?? head.manager ?? hr);
     if (above && above.id !== member.id) member.reportsTo = above.id;
   }
 
@@ -162,7 +163,7 @@ router.get('/totals', validate({ query: totalsQuery }), async (req, res) => {
   const wantedType = req.valid.query.type ?? DEFAULT_TYPE;
   // Casual/Sick leave unless asked otherwise (else the first type with a balance).
   const fallback = types.find((item) => item.code === DEFAULT_TYPE) ?? types.find((item) => item.tracksBalance) ?? null;
-  const type = wantedType === 'all' ? null : types.find((item) => item.code === wantedType) ?? fallback;
+  const type = wantedType === 'all' ? null : (types.find((item) => item.code === wantedType) ?? fallback);
 
   const everyone = await User.find({ isActive: true, role: { $ne: 'owner' }, ...notHidden })
     .select('name employeeId designation department role')
@@ -173,7 +174,7 @@ router.get('/totals', validate({ query: totalsQuery }), async (req, res) => {
 
   // A manager picks a department or all; anyone else always has their own.
   const wanted = req.valid.query.department;
-  const chosen = manager ? (wanted && wanted !== 'all' ? departments.find((name) => sameName(name, wanted)) ?? null : null) : own;
+  const chosen = manager ? (wanted && wanted !== 'all' ? (departments.find((name) => sameName(name, wanted)) ?? null) : null) : own;
   const people = chosen ? everyone.filter((person) => sameName(departmentOfPerson(person), chosen)) : everyone;
   const ids = people.map((person) => person._id);
   const typeMatch = type ? { leaveType: type._id } : {};
@@ -197,9 +198,7 @@ router.get('/totals', validate({ query: totalsQuery }), async (req, res) => {
     const months = monthsOf.get(person.id);
     const availed = months.reduce((sum, days) => sum + days, 0);
     // What the year gives: the quota plus credits, for leave that has one.
-    const balances = (balancesOf.get(person.id) ?? []).filter(
-      (row) => row.entitled !== null && (!type || row.leaveType.id === type.id),
-    );
+    const balances = (balancesOf.get(person.id) ?? []).filter((row) => row.entitled !== null && (!type || row.leaveType.id === type.id));
     // Each type with a balance: what it gives minus what was taken of it
     // (Leave Without Pay has no balance, so it never lowers one).
     const balance = balances.reduce((sum, row) => sum + row.entitled - row.earlier - row.approved, 0);
