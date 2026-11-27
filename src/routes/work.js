@@ -139,7 +139,9 @@ async function assertManagesTypes(user) {
 
 router.post(
   '/types',
-  validate({ body: z.strictObject({ name: z.string().trim().min(2, 'Name the work').max(60), department: z.string().trim().max(60).optional() }) }),
+  validate({
+    body: z.strictObject({ name: z.string().trim().min(2, 'Name the work').max(60), department: z.string().trim().max(60).optional() }),
+  }),
   async (req, res) => {
     await assertManagesTypes(req.user);
     const department = await pickDepartment(req.user, req.valid.body.department);
@@ -264,6 +266,8 @@ router.put(
     let counts = req.valid.body.breakdown;
     const { sourceName: where, sourceUrl: link } = req.valid.body;
     if (isSunday(date)) throw badRequest('Sunday is off: there is no target to set or fill.');
+    const holiday = await Holiday.findOne({ date: parseDay(date), restricted: { $ne: true } }).select('name');
+    if (holiday) throw badRequest(`${holiday.name} is a holiday, the office is closed: there is no target to set or fill.`);
     const person = await rightsOver(req.user, user, parseDay(date));
     const settingTarget = target !== undefined;
     const filling = achieved !== undefined || overtime !== undefined || counts !== undefined || more !== undefined;

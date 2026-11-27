@@ -2457,7 +2457,15 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await Holiday.create({ name: 'Founders Day', date: parseDay('2031-03-04') });
 
     const sheet = (await tara.get('/api/work/sheet?month=2031-03').expect(200)).body;
-    assert.equal(sheet.days.find((day) => day.date === '2031-03-04').holiday, 'Founders Day');
+    const holiday = sheet.days.find((day) => day.date === '2031-03-04');
+    assert.deepEqual([holiday.holiday, holiday.off, holiday.sunday], ['Founders Day', true, false]);
+    assert.equal(sheet.days.find((day) => day.date === '2031-03-05').off, false);
+    // The office is closed: nothing to set or fill that day.
+    const closed = await tara
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2031-03-04', task: 'Sourcing', target: 10 })
+      .expect(400);
+    assert.match(closed.body.message, /Founders Day is a holiday/);
     const entry = sheet.entries.find((item) => item.user === worker.id && item.date === '2031-03-04');
     assert.deepEqual([entry.target, entry.achieved], [0, 0]);
     assert.equal((await WorkEntry.findOne({ user: worker._id })).target, 50);

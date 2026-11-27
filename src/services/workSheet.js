@@ -175,7 +175,10 @@ export async function sheetFor(viewer, { department, month }) {
   return {
     month,
     department,
-    days: days.map((day) => ({ ...day, holiday: holidayOn[day.date] ?? null })),
+    // A day the office is closed (a Sunday or a public holiday) is off: grey
+    // on the sheet, 0 for everyone, nothing to set or fill. Holidays come
+    // from the holiday list, so a year's holidays added there apply here too.
+    days: days.map((day) => ({ ...day, holiday: holidayOn[day.date] ?? null, off: day.sunday || Boolean(holidayOn[day.date]) })),
     people: ordered.map(({ person, rank, lead }) => ({
       id: person.id,
       name: person.name,
@@ -365,7 +368,7 @@ export async function workbookFor(sheet) {
     const achieved = sheet.people.reduce((sum, person) => sum + (totals[`${person.id}|${day.date}`]?.achieved ?? 0), 0);
     const cell = ws.getCell(6, first + i);
     cell.value = { formula: `${col}4-${col}3`, result: achieved - target };
-    paint(cell, day.sunday ? FILL.sunday : signFill(achieved - target), { align: 'center' });
+    paint(cell, day.off ? FILL.sunday : signFill(achieved - target), { align: 'center' });
   });
 
   // Four rows for each person, then a blank one.
@@ -386,10 +389,11 @@ export async function workbookFor(sheet) {
       const col = column(first + i);
       const total = totals[`${person.id}|${day.date}`];
       const target = ws.getCell(top, first + i);
-      // A full day of leave or a public holiday: 0 in each row (and "Leave"
-      // in the note for leave).
-      const onLeave = !day.sunday && (Boolean(day.holiday) || person.away?.[day.date] === 'full');
-      if (day.sunday) {
+      // A full day of leave: 0 in each row, and "Leave" in the note. A
+      // holiday is off like a Sunday: grey, with 0 in each row.
+      const onLeave = !day.off && person.away?.[day.date] === 'full';
+      const zero = onLeave || Boolean(day.holiday);
+      if (day.off) {
         target.value = 0;
         paint(target, FILL.sunday, { align: 'center' });
       } else if (total && total.target > 0) {
@@ -403,22 +407,22 @@ export async function workbookFor(sheet) {
       }
       const achieved = ws.getCell(top + 1, first + i);
       if (total?.filled) achieved.value = total.achieved;
-      else if (onLeave) achieved.value = 0;
+      else if (zero) achieved.value = 0;
       // Comments on the day go on this cell as a plain note: who wrote it and
       // when, then the text. In Google Sheets the Apps Script in
       // docs/google-sheets turns these notes into real comments.
       const said = notes[`${person.id}|${day.date}`];
       if (said) achieved.note = said;
-      paint(achieved, FILL.achieved, { align: 'center' });
+      paint(achieved, day.off ? FILL.sunday : FILL.achieved, { align: 'center' });
       const overtime = ws.getCell(top + 2, first + i);
       if (total?.overtime) overtime.value = total.overtime;
-      else if (onLeave) overtime.value = 0;
-      paint(overtime, FILL.overtime, { align: 'center' });
-      const difference = (total?.filled ? total.achieved : 0) - (day.sunday ? 0 : (total?.target ?? 0));
+      else if (zero) overtime.value = 0;
+      paint(overtime, day.off ? FILL.sunday : FILL.overtime, { align: 'center' });
+      const difference = (total?.filled ? total.achieved : 0) - (day.off ? 0 : (total?.target ?? 0));
       const cell = ws.getCell(top + 3, first + i);
       cell.value = { formula: `${col}${top + 1}-${col}${top}`, result: difference };
-      paint(cell, day.sunday ? FILL.sunday : signFill(difference), { align: 'center' });
-      sums.target += day.sunday ? 0 : (total?.target ?? 0);
+      paint(cell, day.off ? FILL.sunday : signFill(difference), { align: 'center' });
+      sums.target += day.off ? 0 : (total?.target ?? 0);
       sums.achieved += total?.filled ? total.achieved : 0;
       sums.overtime += total?.overtime ?? 0;
     });
