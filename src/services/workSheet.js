@@ -115,13 +115,18 @@ export async function sheetFor(viewer, { department, month }) {
       away[key][toDayString(day)] = leave.session === 'full' && !halves.has(toDayString(day)) ? 'full' : 'half';
     }
   }
-  // A full day of leave, or a public holiday, counts as nothing to do and
-  // nothing done: 0 for the day's work, as the sheet shows it (what is stored
-  // stays as it is, so a cancelled leave brings it back). Work filled in
-  // anyway keeps its number.
+  // A full day of leave counts as nothing to do and nothing done: 0 for the
+  // day's work, as the sheet shows it (what is stored stays as it is, so a
+  // cancelled leave brings it back). Work filled in anyway keeps its number.
+  // A public holiday is off like a Sunday: no target (a target set before the
+  // day became a holiday does not count), and nothing filled in for it.
   for (const entry of entries) {
     const day = toDayString(entry.date);
-    if (away[String(entry.user)]?.[day] !== 'full' && !closed.has(day)) continue;
+    if (closed.has(day)) {
+      entry.target = 0;
+      continue;
+    }
+    if (away[String(entry.user)]?.[day] !== 'full') continue;
     entry.target = 0;
     entry.achieved ??= 0;
   }
@@ -390,9 +395,8 @@ export async function workbookFor(sheet) {
       const total = totals[`${person.id}|${day.date}`];
       const target = ws.getCell(top, first + i);
       // A full day of leave: 0 in each row, and "Leave" in the note. A
-      // holiday is off like a Sunday: grey, with 0 in each row.
+      // holiday is off like a Sunday: grey, with 0 for the target.
       const onLeave = !day.off && person.away?.[day.date] === 'full';
-      const zero = onLeave || Boolean(day.holiday);
       if (day.off) {
         target.value = 0;
         paint(target, FILL.sunday, { align: 'center' });
@@ -407,7 +411,7 @@ export async function workbookFor(sheet) {
       }
       const achieved = ws.getCell(top + 1, first + i);
       if (total?.filled) achieved.value = total.achieved;
-      else if (zero) achieved.value = 0;
+      else if (onLeave) achieved.value = 0;
       // Comments on the day go on this cell as a plain note: who wrote it and
       // when, then the text. In Google Sheets the Apps Script in
       // docs/google-sheets turns these notes into real comments.
@@ -416,7 +420,7 @@ export async function workbookFor(sheet) {
       paint(achieved, day.off ? FILL.sunday : FILL.achieved, { align: 'center' });
       const overtime = ws.getCell(top + 2, first + i);
       if (total?.overtime) overtime.value = total.overtime;
-      else if (zero) overtime.value = 0;
+      else if (onLeave) overtime.value = 0;
       paint(overtime, day.off ? FILL.sunday : FILL.overtime, { align: 'center' });
       const difference = (total?.filled ? total.achieved : 0) - (day.off ? 0 : (total?.target ?? 0));
       const cell = ws.getCell(top + 3, first + i);

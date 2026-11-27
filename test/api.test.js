@@ -2443,7 +2443,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     assert.equal(typeof note === 'string' ? note : note.texts.map((part) => part.text).join(''), 'Leave');
   });
 
-  it('shows a public holiday as 0 for everyone, sheet and export', async () => {
+  it('shows a public holiday as off like a Sunday, sheet and export', async () => {
     const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
@@ -2467,7 +2467,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
       .expect(400);
     assert.match(closed.body.message, /Founders Day is a holiday/);
     const entry = sheet.entries.find((item) => item.user === worker.id && item.date === '2031-03-04');
-    assert.deepEqual([entry.target, entry.achieved], [0, 0]);
+    assert.deepEqual([entry.target, entry.achieved], [0, null]);
     assert.equal((await WorkEntry.findOne({ user: worker._id })).target, 50);
 
     const file = await tara
@@ -2483,10 +2483,11 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const book = new ExcelJS.Workbook();
     await book.xlsx.load(file.body);
     const ws = book.worksheets[0];
-    // 0 in target, achieved and OT for both people, with or without work set.
+    // Like a Sunday: 0 for the target, nothing in achieved and OT, for both
+    // people, with or without work set.
     for (const name of ['Wasim Office', 'Tara Lead']) {
       const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === name);
-      assert.deepEqual([ws.getCell(row, 6).value, ws.getCell(row + 1, 6).value, ws.getCell(row + 2, 6).value], [0, 0, 0], name);
+      assert.deepEqual([ws.getCell(row, 6).value, ws.getCell(row + 1, 6).value, ws.getCell(row + 2, 6).value], [0, null, null], name);
     }
   });
 
