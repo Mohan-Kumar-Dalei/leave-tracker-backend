@@ -2443,6 +2443,45 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     assert.equal(typeof note === 'string' ? note : note.texts.map((part) => part.text).join(''), 'Leave');
   });
 
+  it('shows a public holiday as 0 for everyone, sheet and export', async () => {
+    const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
+    await Department.create({ name: 'Content Integration', workTracker: true });
+    const tara = await signIn(lead);
+    // A target set before the day was made a holiday (Tue 4 Mar 2031).
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2031-03-04', to: '2031-03-04', category: 'Sourcing', lines: [{ target: 50 }] })
+      .expect(200);
+    await Holiday.create({ name: 'Founders Day', date: parseDay('2031-03-04') });
+
+    const sheet = (await tara.get('/api/work/sheet?month=2031-03').expect(200)).body;
+    assert.equal(sheet.days.find((day) => day.date === '2031-03-04').holiday, 'Founders Day');
+    const entry = sheet.entries.find((item) => item.user === worker.id && item.date === '2031-03-04');
+    assert.deepEqual([entry.target, entry.achieved], [0, 0]);
+    assert.equal((await WorkEntry.findOne({ user: worker._id })).target, 50);
+
+    const file = await tara
+      .get('/api/work/sheet.xlsx?month=2031-03')
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const { default: ExcelJS } = await import('exceljs');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(file.body);
+    const ws = book.worksheets[0];
+    // 0 in target, achieved and OT for both people, with or without work set.
+    for (const name of ['Wasim Office', 'Tara Lead']) {
+      const row = [...Array(ws.rowCount).keys()].map((i) => i + 1).find((r) => ws.getCell(r, 1).value === name);
+      assert.deepEqual([ws.getCell(row, 6).value, ws.getCell(row + 1, 6).value, ws.getCell(row + 2, 6).value], [0, 0, 0], name);
+    }
+  });
+
   it('lets leads keep what can come of each work type, and the AM set the sheet order', async () => {
     const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });

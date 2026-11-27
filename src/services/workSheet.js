@@ -115,11 +115,13 @@ export async function sheetFor(viewer, { department, month }) {
       away[key][toDayString(day)] = leave.session === 'full' && !halves.has(toDayString(day)) ? 'full' : 'half';
     }
   }
-  // A full day of leave counts as nothing to do and nothing done: 0 for the
-  // day's work, as the sheet shows it (what is stored stays as it is, so a
-  // cancelled leave brings it back). Work filled in anyway keeps its number.
+  // A full day of leave, or a public holiday, counts as nothing to do and
+  // nothing done: 0 for the day's work, as the sheet shows it (what is stored
+  // stays as it is, so a cancelled leave brings it back). Work filled in
+  // anyway keeps its number.
   for (const entry of entries) {
-    if (away[String(entry.user)]?.[toDayString(entry.date)] !== 'full') continue;
+    const day = toDayString(entry.date);
+    if (away[String(entry.user)]?.[day] !== 'full' && !closed.has(day)) continue;
     entry.target = 0;
     entry.achieved ??= 0;
   }
@@ -384,8 +386,9 @@ export async function workbookFor(sheet) {
       const col = column(first + i);
       const total = totals[`${person.id}|${day.date}`];
       const target = ws.getCell(top, first + i);
-      // A full day of leave: 0 in each row, and "Leave" in the note.
-      const onLeave = !day.sunday && person.away?.[day.date] === 'full';
+      // A full day of leave or a public holiday: 0 in each row (and "Leave"
+      // in the note for leave).
+      const onLeave = !day.sunday && (Boolean(day.holiday) || person.away?.[day.date] === 'full');
       if (day.sunday) {
         target.value = 0;
         paint(target, FILL.sunday, { align: 'center' });
