@@ -20,7 +20,7 @@ const schema = z.object({
 
   CLIENT_ORIGINS: z.string().default('http://localhost:5173'),
   APP_URL: z.string().url().default('http://localhost:5173'),
-  APP_NAME: z.string().default('Leave Tracker'),
+  APP_NAME: z.string().default('TeamDesk'),
   COOKIE_SECURE: bool(false),
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 
@@ -31,7 +31,7 @@ const schema = z.object({
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
-  MAIL_FROM: z.string().default('Leave Tracker <no-reply@example.com>'),
+  MAIL_FROM: z.string().default('TeamDesk <no-reply@example.com>'),
   // Leave mails go out from this mailbox under the person's own name, with
   // Reply-To set to that person. Empty means SMTP_USER.
   MAIL_ADDRESS: z.string().email().optional(),
