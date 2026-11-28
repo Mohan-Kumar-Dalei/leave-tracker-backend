@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import env from '../config/env.js';
 import { validate } from '../middleware/validate.js';
+import Department from '../models/Department.js';
 import Holiday from '../models/Holiday.js';
 import Leave from '../models/Leave.js';
 import User from '../models/User.js';
@@ -9,7 +10,8 @@ import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
 import WorkType, { workTypeNamed, workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
-import { departmentOf, rankOf } from '../services/scope.js';
+import { CASE_INSENSITIVE, memberFilter } from '../services/departments.js';
+import { departmentOf, peopleIn, rankOf, scopeOf } from '../services/scope.js';
 import { csvFor, departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
@@ -115,6 +117,41 @@ async function loadSheet(req) {
   const sheet = await sheetFor(req.user, { department, month });
   return { ...sheet, departments: await departmentsFor(req.user) };
 }
+
+// Every department the viewer looks after, for a manager over several: how
+// many people each has and, where the work tracker is on, the month's target
+// and what is done so far (days gone by, and today once filled in), as the
+// sheet counts them.
+router.get('/departments', validate({ query: z.object({ month: monthParam.optional() }) }), async (req, res) => {
+  const month = req.valid.query.month ?? thisMonth();
+  const today = todayString(env.TIMEZONE);
+  const scope = await scopeOf(req.user);
+  const departments = await Department.find(scope ? { name: { $in: scope } } : {})
+    .collation(CASE_INSENSITIVE)
+    .sort({ name: 1 })
+    .select('name workTracker');
+  const items = [];
+  for (const department of departments) {
+    if (!department.workTracker) {
+      const people = await User.countDocuments({ ...memberFilter, isActive: true, ...peopleIn([department.name]) }).collation(
+        CASE_INSENSITIVE,
+      );
+      items.push({ id: department.id, name: department.name, on: false, people, target: null, achieved: null });
+      continue;
+    }
+    const sheet = await sheetFor(req.user, { department: department.name, month });
+    const counted = sheet.entries.filter((entry) => toDayString(entry.date) <= today);
+    items.push({
+      id: department.id,
+      name: department.name,
+      on: true,
+      people: sheet.people.length,
+      target: counted.reduce((sum, entry) => sum + (entry.target ?? 0), 0),
+      achieved: counted.reduce((sum, entry) => sum + (entry.achieved ?? 0), 0),
+    });
+  }
+  res.json({ month, items });
+});
 
 router.get('/sheet', validate({ query: sheetQuery }), async (req, res) => {
   res.json({ ...(await loadSheet(req)), today: todayString(env.TIMEZONE) });

@@ -2335,6 +2335,45 @@ describe('work tracker: where and what came of it', () => {
     assert.ok(lines.includes('"Comments"'));
     assert.ok(lines.some((line) => line.startsWith('"Wasim Office","3-Mar","Wasim Office ·')));
   });
+
+  it('shows a manager every department with its people and the month so far', async () => {
+    const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Head Office', designation: 'Manager' });
+    const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
+    await makeUser({ name: 'Sales One', department: 'Sales' });
+    await makeUser({ name: 'Sales Two', department: 'Sales' });
+    await Department.create([
+      { name: 'Head Office', manager: manager._id },
+      { name: 'Content Integration', admins: [am._id], workTracker: true },
+      { name: 'Sales' },
+    ]);
+    const tara = await signIn(lead);
+    await tara
+      .post('/api/work/targets')
+      .send({ users: [worker.id], from: '2026-03-03', to: '2026-03-04', category: 'Sourcing', lines: [{ target: 50 }] })
+      .expect(200);
+    const wasim = await signIn(worker);
+    await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing', achieved: 40 }).expect(200);
+
+    const boss = await signIn(manager);
+    const { items } = (await boss.get('/api/work/departments?month=2026-03').expect(200)).body;
+    assert.deepEqual(
+      items.map((item) => [item.name, item.on, item.people, item.target, item.achieved]),
+      [
+        ['Content Integration', true, 3, 100, 40],
+        ['Head Office', false, 1, null, null],
+        ['Sales', false, 2, null, null],
+      ],
+    );
+    // An assistant manager sees only the department they run.
+    const assistant = await signIn(am);
+    const mine = (await assistant.get('/api/work/departments?month=2026-03').expect(200)).body.items;
+    assert.deepEqual(
+      mine.map((item) => item.name),
+      ['Content Integration'],
+    );
+  });
 });
 
 describe('work tracker: removing set work', () => {
