@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import env from '../config/env.js';
 import { applyLimiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 import Leave from '../models/Leave.js';
@@ -21,7 +20,7 @@ import { newMessageId, sendMail } from '../services/mail.js';
 import { range } from '../services/mailTemplates.js';
 import { broadcastChange, notifyUsers } from '../services/notify.js';
 import { canReview, reviewersFor } from '../services/scope.js';
-import { parseDay, todayString, toDayString } from '../utils/dates.js';
+import { parseDay } from '../utils/dates.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { day, email, idParams, objectId } from '../utils/schemas.js';
 
@@ -163,9 +162,10 @@ router.patch('/:id/cancel', validate({ params: idParams }), async (req, res) => 
     throw conflict(`This request is already ${leave.status}.`);
   }
 
-  const started = toDayString(leave.from) <= todayString(env.TIMEZONE);
-  if (leave.status === 'approved' && started && !isAdmin) {
-    throw conflict('This leave has already started. Please ask an admin to change it.');
+  // Once approved, the leave stands for the employee: only whoever decides it
+  // can cancel it (to put a mistake right, say).
+  if (leave.status === 'approved' && !isAdmin) {
+    throw conflict('This leave is already approved. Please ask your admin if it has to change.');
   }
 
   const updated = await Leave.findOneAndUpdate(

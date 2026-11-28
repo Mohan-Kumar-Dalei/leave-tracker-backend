@@ -197,6 +197,20 @@ describe('access control', () => {
     await other.patch(`/api/leaves/${body.leave.id}/cancel`).expect(403);
   });
 
+  it('lets an employee take back a waiting request, not an approved one', async () => {
+    const boss = await signIn(await makeUser({ role: 'admin', name: 'The Admin' }));
+    const owner = await signIn(await makeUser());
+    const waiting = (await apply(owner, { from: '2031-03-03', to: '2031-03-03' }).expect(201)).body.leave;
+    await owner.patch(`/api/leaves/${waiting.id}/cancel`).expect(200);
+
+    // A future leave, approved: the employee cannot cancel it, the admin can.
+    const approved = (await apply(owner, { from: '2031-03-10', to: '2031-03-10' }).expect(201)).body.leave;
+    await boss.patch(`/api/admin/leaves/${approved.id}/review`).send({ decision: 'approved' }).expect(200);
+    const refused = await owner.patch(`/api/leaves/${approved.id}/cancel`).expect(409);
+    assert.match(refused.body.message, /already approved/);
+    await boss.patch(`/api/leaves/${approved.id}/cancel`).expect(200);
+  });
+
   it('rejects writes from an origin that is not allowed', async () => {
     const user = await makeUser();
     await request(app)
