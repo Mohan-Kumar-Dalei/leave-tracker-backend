@@ -683,6 +683,15 @@ describe('team calendar', () => {
     assert.equal(body.leaves[0].leaveType, 'Casual');
   });
 
+  it('gives the half days of a longer leave, so each day says which half', async () => {
+    const owner = await signIn(await makeUser());
+    const colleague = await signIn(await makeUser());
+    await apply(owner, { from: '2031-03-03', to: '2031-03-04', halfDays: [{ date: '2031-03-03', session: 'second' }] }).expect(201);
+    const { body } = await colleague.get(`/api/team-calendar?month=${month}`).expect(200);
+    assert.deepEqual(body.leaves[0].halfDays, [{ date: '2031-03-03', session: 'second' }]);
+    assert.equal(body.leaves[0].session, 'full');
+  });
+
   it('leaves out rejected and cancelled requests', async () => {
     const owner = await signIn(await makeUser());
     const admin = await signIn(await makeUser({ role: 'admin' }));

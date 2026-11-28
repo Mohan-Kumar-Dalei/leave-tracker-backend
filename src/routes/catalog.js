@@ -21,7 +21,12 @@ const router = Router();
 
 const leaveTypeBody = {
   name: z.string().trim().min(2).max(60),
-  code: z.string().trim().min(2).max(10).regex(/^[A-Za-z0-9]+$/, 'Use letters and numbers only'),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(10)
+    .regex(/^[A-Za-z0-9]+$/, 'Use letters and numbers only'),
   description: z.string().trim().max(240).optional(),
   annualQuota: z.coerce.number().min(0).max(365),
   tracksBalance: z.boolean().optional(),
@@ -36,24 +41,19 @@ router.get('/leave-types', async (req, res) => {
   res.json({ items });
 });
 
-router.post(
-  '/leave-types',
-  requireAdmin,
-  validate({ body: z.strictObject(leaveTypeBody) }),
-  async (req, res) => {
-    const fields = { ...req.valid.body, code: req.valid.body.code.toUpperCase() };
-    if (await LeaveType.exists({ code: fields.code })) {
-      throw conflict('A leave type with that code already exists.');
-    }
-    // A new type goes after the ones already listed.
-    if (fields.order === undefined) {
-      const last = await LeaveType.findOne().sort({ order: -1 }).select('order');
-      fields.order = (last?.order ?? 0) + 1;
-    }
-    const leaveType = await LeaveType.create(fields);
-    res.status(201).json({ leaveType });
-  },
-);
+router.post('/leave-types', requireAdmin, validate({ body: z.strictObject(leaveTypeBody) }), async (req, res) => {
+  const fields = { ...req.valid.body, code: req.valid.body.code.toUpperCase() };
+  if (await LeaveType.exists({ code: fields.code })) {
+    throw conflict('A leave type with that code already exists.');
+  }
+  // A new type goes after the ones already listed.
+  if (fields.order === undefined) {
+    const last = await LeaveType.findOne().sort({ order: -1 }).select('order');
+    fields.order = (last?.order ?? 0) + 1;
+  }
+  const leaveType = await LeaveType.create(fields);
+  res.status(201).json({ leaveType });
+});
 
 router.patch(
   '/leave-types/:id',
@@ -76,27 +76,18 @@ const holidayBody = {
   note: z.string().trim().max(200).optional(),
 };
 
-router.get(
-  '/holidays',
-  validate({ query: z.object({ year: year.optional() }) }),
-  async (req, res) => {
-    const selectedYear = req.valid.query.year ?? Number(todayString(env.TIMEZONE).slice(0, 4));
-    const { start, end } = yearRange(selectedYear);
-    const items = await Holiday.find({ date: { $gte: start, $lte: end } }).sort({ date: 1 });
-    res.json({ items, year: selectedYear });
-  },
-);
+router.get('/holidays', validate({ query: z.object({ year: year.optional() }) }), async (req, res) => {
+  const selectedYear = req.valid.query.year ?? Number(todayString(env.TIMEZONE).slice(0, 4));
+  const { start, end } = yearRange(selectedYear);
+  const items = await Holiday.find({ date: { $gte: start, $lte: end } }).sort({ date: 1 });
+  res.json({ items, year: selectedYear });
+});
 
-router.post(
-  '/holidays',
-  requireAdmin,
-  validate({ body: z.strictObject(holidayBody) }),
-  async (req, res) => {
-    const { date, ...rest } = req.valid.body;
-    const holiday = await Holiday.create({ ...rest, date: parseDay(date) });
-    res.status(201).json({ holiday });
-  },
-);
+router.post('/holidays', requireAdmin, validate({ body: z.strictObject(holidayBody) }), async (req, res) => {
+  const { date, ...rest } = req.valid.body;
+  const holiday = await Holiday.create({ ...rest, date: parseDay(date) });
+  res.status(201).json({ holiday });
+});
 
 router.patch(
   '/holidays/:id',
@@ -174,13 +165,15 @@ router.get(
       holidays,
       departments,
       leaves: leaves.map((leave) => {
-        const { id, from, to, session, days, status } = leave.toJSON();
+        const { id, from, to, session, halfDays, days, status } = leave.toJSON();
         return {
           id,
           name: leave.user?.name,
           from,
           to,
           session,
+          // The half days inside a longer leave, so each day says which half.
+          ...(halfDays?.length ? { halfDays } : {}),
           days,
           status,
           ...(isAdmin ? { leaveType: leave.leaveType?.name } : {}),
