@@ -103,17 +103,18 @@ export async function sheetFor(viewer, { department, month }) {
       .populate('author', 'name'),
   ]);
 
-  // Working days someone is on approved leave (a half day is marked as half);
-  // Sundays and holidays are off anyway.
+  // Working days someone is on approved leave: full, or which half (first or
+  // second); Sundays and holidays are off anyway.
   const closed = new Set(holidays.map((holiday) => toDayString(holiday.date)));
   const away = {};
   for (const leave of leaves) {
-    const halves = new Set((leave.halfDays ?? []).map((half) => toDayString(half.date)));
+    const halves = new Map((leave.halfDays ?? []).map((half) => [toDayString(half.date), half.session]));
     for (let day = new Date(leave.from); day <= leave.to; day = new Date(day.getTime() + 86400000)) {
       if (day < start || day > end || day.getUTCDay() === 0 || closed.has(toDayString(day))) continue;
       const key = String(leave.user);
       away[key] ??= {};
-      away[key][toDayString(day)] = leave.session === 'full' && !halves.has(toDayString(day)) ? 'full' : 'half';
+      // 'full', or which half: 'first' (10 AM to 2 PM) or 'second' (2 PM to 6 PM).
+      away[key][toDayString(day)] = leave.session !== 'full' ? leave.session : (halves.get(toDayString(day)) ?? 'full');
     }
   }
   // A full day of leave counts as nothing to do and nothing done: 0 for the
@@ -140,7 +141,7 @@ export async function sheetFor(viewer, { department, month }) {
         user,
         date,
         author: { id: null, name: 'Leave Tracker' },
-        text: kind === 'full' ? 'Leave' : 'Half day leave',
+        text: { full: 'Leave', first: 'First Half Leave', second: 'Second Half Leave' }[kind] ?? 'Leave',
         createdAt: new Date(`${date}T00:00:00.000Z`),
         editedAt: null,
         fromBreakdown: false,

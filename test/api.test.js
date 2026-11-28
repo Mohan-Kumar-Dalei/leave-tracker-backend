@@ -2562,6 +2562,30 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     assert.equal(typeof note === 'string' ? note : note.texts.map((part) => part.text).join(''), 'Leave');
   });
 
+  it('says which half a half day of leave is, in the sheet', async () => {
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
+    const admin = await makeUser({ role: 'admin', name: 'CI Admin', department: 'Content Integration' });
+    await Department.create({ name: 'Content Integration', workTracker: true });
+    const wasim = await signIn(worker);
+    const boss = await signIn(admin);
+    const approve = async (body) => {
+      const { body: made } = await apply(wasim, body).expect(201);
+      await boss.patch(`/api/admin/leaves/${made.leave.id}/review`).send({ decision: 'approved' }).expect(200);
+    };
+    // Tue 4 Mar, first half; Thu 6 and Fri 7 Mar, the Friday's second half.
+    await approve({ from: '2031-03-04', to: '2031-03-04', session: 'first' });
+    await approve({ from: '2031-03-06', to: '2031-03-07', halfDays: [{ date: '2031-03-07', session: 'second' }] });
+
+    const sheet = (await (await signIn(lead)).get('/api/work/sheet?month=2031-03').expect(200)).body;
+    const away = sheet.people.find((person) => person.id === worker.id).away;
+    assert.deepEqual(away, { '2031-03-04': 'first', '2031-03-06': 'full', '2031-03-07': 'second' });
+    const said = (date) => sheet.comments.filter((item) => item.user === worker.id && item.date === date).map((item) => item.text);
+    assert.deepEqual(said('2031-03-04'), ['First Half Leave']);
+    assert.deepEqual(said('2031-03-06'), ['Leave']);
+    assert.deepEqual(said('2031-03-07'), ['Second Half Leave']);
+  });
+
   it('shows a public holiday as off like a Sunday, sheet and export', async () => {
     const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
