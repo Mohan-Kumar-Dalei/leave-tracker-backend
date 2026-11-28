@@ -459,7 +459,9 @@ export async function csvFor(sheet) {
   const shown = (value) => {
     if (value === null || value === undefined) return '';
     if (value instanceof Date) return `${value.getUTCDate()}-${MONTH_SHORT[value.getUTCMonth()]}`;
-    if (typeof value === 'object') return value.result ?? '';
+    // Every formula here is given its result, but a 0 result reads back as
+    // missing, so it is written as 0 (the day's total, a difference...).
+    if (typeof value === 'object') return 'formula' in value ? (value.result ?? 0) : '';
     return value;
   };
   const rows = [];

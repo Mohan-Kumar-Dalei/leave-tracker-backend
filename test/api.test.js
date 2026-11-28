@@ -303,8 +303,9 @@ describe('applying for leave', () => {
       await agent.post('/api/leaves/preview').send({ leaveTypeId: casual.id, from: '2031-03-07', to: '2031-03-08' }).expect(200)
     ).body;
     assert.equal(plain.breakdown, 'Leave breakdown:\n• 07/03/2031 (Friday): Full day\n• 08/03/2031 (Saturday): Full day');
-    const single = (await agent.post('/api/leaves/preview').send({ leaveTypeId: casual.id, from: '2031-03-07', to: '2031-03-07' }).expect(200))
-      .body;
+    const single = (
+      await agent.post('/api/leaves/preview').send({ leaveTypeId: casual.id, from: '2031-03-07', to: '2031-03-07' }).expect(200)
+    ).body;
     assert.equal(single.breakdown, '');
     assert.match(single.sentence, /one day of leave \(Casual\) on \(07\/03\/2031\)/);
 
@@ -2326,6 +2327,9 @@ describe('work tracker: where and what came of it', () => {
     const row = (label) => lines.find((line) => line.startsWith(`"${label}"`));
     // 1 Mar is a Sunday (0), 2 Mar has nothing, 3 Mar: target 80, 105 done.
     assert.ok(row('Wasim Office').startsWith('"Wasim Office",80,0,"",80'));
+    // A total or difference of 0 is written as 0, not left empty.
+    assert.ok(row('Total Daily Target').startsWith('"Total Daily Target",80,0,0,80,'));
+    assert.ok(row('Difference (Target-Daily Achieved)').startsWith('"Difference (Target-Daily Achieved)",0,0,0,0,'));
     assert.ok(row('Daily Achieved').length);
     assert.ok(lines.some((line) => line.startsWith('"Difference (Daily Target-Achieved)",25,')));
     assert.ok(lines.includes('"Comments"'));
