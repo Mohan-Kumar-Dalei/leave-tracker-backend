@@ -10,7 +10,7 @@ import WorkEntry from '../models/WorkEntry.js';
 import WorkType, { workTypeNamed, workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
 import { departmentOf, rankOf } from '../services/scope.js';
-import { departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
+import { csvFor, departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
@@ -61,11 +61,17 @@ const breakdown = z.array(z.strictObject({ label: z.string().trim().min(1, 'Name
 //   Fixed :- 46
 //   ----------------------------
 const RULE = '-'.repeat(28);
+// Each piece of work is headed by its kind of work as well, unless its own
+// name already says it ("Sourcing and Feedback entity" for Sourcing), so a
+// piece someone named on their own ("Can't Fix" for Broken RSS) still reads
+// as "Broken RSS - Can't Fix" and not as one of the counts.
+const headingOf = (entry) =>
+  entry.category && !entry.task.toLowerCase().includes(entry.category.toLowerCase()) ? `${entry.category} - ${entry.task}` : entry.task;
 const dayCommentText = (entries) =>
   entries
     .flatMap((entry) => {
       const done = entry.achieved ?? entry.breakdown.reduce((sum, line) => sum + line.count, 0);
-      return [`${entry.task}:- ${done}`, ...entry.breakdown.map((line) => `${line.label} :- ${line.count}`)];
+      return [`${headingOf(entry)}:- ${done}`, ...entry.breakdown.map((line) => `${line.label} :- ${line.count}`)];
     })
     .map((line) => `${line}\n${RULE}`)
     .join('\n');
@@ -121,6 +127,15 @@ router.get('/sheet.xlsx', validate({ query: sheetQuery }), async (req, res) => {
   res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.set('Content-Disposition', `attachment; filename="${name}"`);
   res.send(Buffer.from(await workbook.xlsx.writeBuffer()));
+});
+
+// The same sheet as CSV, which opens anywhere (Excel, Google Sheets...).
+router.get('/sheet.csv', validate({ query: sheetQuery }), async (req, res) => {
+  const sheet = await loadSheet(req);
+  const name = `Work-tracker-${sheet.department.replace(/[^A-Za-z0-9]+/g, '-')}-${sheet.month}.csv`;
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="${name}"`);
+  res.send(await csvFor(sheet));
 });
 
 // The kinds of work, each department its own. Anyone in it reads them; its

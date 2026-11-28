@@ -27,8 +27,10 @@ export function escapeRegex(value) {
 }
 
 // Spreadsheets run cells that start with = + - @ as formulas, so those get a
-// leading apostrophe. Rows include text that employees typed.
+// leading apostrophe. Rows include text that employees typed. A real number
+// (a minus difference, say) is written as a number.
 function csvCell(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   let text = value === null || value === undefined ? '' : String(value);
   if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return `"${text.replace(/"/g, '""')}"`;

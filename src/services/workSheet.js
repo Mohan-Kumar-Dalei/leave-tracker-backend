@@ -8,6 +8,7 @@ import WorkComment from '../models/WorkComment.js';
 import WorkEntry from '../models/WorkEntry.js';
 import { workTypes } from '../models/WorkType.js';
 import { monthRange, toDayString, todayString } from '../utils/dates.js';
+import { toCsv } from '../utils/http.js';
 import { memberFilter } from './departments.js';
 import { departmentOf, peopleIn, scopeOf } from './scope.js';
 
@@ -446,4 +447,37 @@ export async function workbookFor(sheet) {
   });
 
   return workbook;
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// The sheet as CSV: the same rows and numbers as the workbook (each formula
+// as its value, dates as 1-Nov), then the comments on each day under it,
+// since a CSV cell cannot carry a note.
+export async function csvFor(sheet) {
+  const ws = (await workbookFor(sheet)).worksheets[0];
+  const shown = (value) => {
+    if (value === null || value === undefined) return '';
+    if (value instanceof Date) return `${value.getUTCDate()}-${MONTH_SHORT[value.getUTCMonth()]}`;
+    if (typeof value === 'object') return value.result ?? '';
+    return value;
+  };
+  const rows = [];
+  for (let r = 1; r <= ws.rowCount; r += 1) {
+    const row = [];
+    for (let c = 1; c <= ws.columnCount; c += 1) row.push(shown(ws.getCell(r, c).value));
+    rows.push(row);
+  }
+  const notes = notesOf(sheet.comments ?? []);
+  const said = [];
+  for (const person of sheet.people) {
+    for (const day of sheet.days) {
+      const text = notes[`${person.id}|${day.date}`];
+      if (text) said.push([sheetLabel(person), shown(new Date(`${day.date}T00:00:00.000Z`)), text]);
+    }
+  }
+  if (said.length) rows.push([], ['Comments'], ['Name', 'Date', 'Comment'], ...said);
+  const [header, ...rest] = rows;
+  // The byte order mark makes Excel read it as UTF-8.
+  return `﻿${toCsv(header, rest)}`;
 }

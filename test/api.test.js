@@ -2255,6 +2255,62 @@ describe('work tracker: where and what came of it', () => {
     assert.equal(edited.text, 'Fixed 50, two pending for tomorrow');
     assert.ok(edited.editedAt);
   });
+
+  it('heads the comment with the kind of work, and exports the sheet as CSV', async () => {
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
+    await Department.create({ name: 'Content Integration', workTracker: true });
+    const tara = await signIn(lead);
+    const wasim = await signIn(worker);
+    const rule = '-'.repeat(28);
+
+    // Work of their own: one named with its kind in it, one named on its own.
+    const own = (category, task, target, achieved, addBreakdown) =>
+      wasim
+        .put('/api/work/entries')
+        .send({ user: worker.id, date: '2026-03-03', category, task, target, achieved, addBreakdown })
+        .expect(200);
+    await own('Sourcing', 'Sourcing and Feedback entity', 50, 55, [
+      { label: 'Fixed', count: 40 },
+      { label: 'Webpage issue', count: 15 },
+    ]);
+    await own('Broken RSS', "Can't Fix", 30, 50, [
+      { label: 'Fixed', count: 30 },
+      { label: 'Webpage issue', count: 5 },
+      { label: "Can't be fixed", count: 15 },
+    ]);
+    const sheet = (await tara.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    const [comment] = sheet.comments.filter((item) => item.user === worker.id);
+    assert.equal(
+      comment.text,
+      [
+        'Sourcing and Feedback entity:- 55',
+        'Fixed :- 40',
+        'Webpage issue :- 15',
+        "Broken RSS - Can't Fix:- 50",
+        'Fixed :- 30',
+        'Webpage issue :- 5',
+        "Can't be fixed :- 15",
+      ]
+        .map((line) => `${line}\n${rule}`)
+        .join('\n'),
+    );
+
+    // The CSV: the sheet's rows with their numbers (a minus as a number),
+    // then the comments.
+    const file = await tara.get('/api/work/sheet.csv?month=2026-03').expect(200);
+    assert.match(file.headers['content-type'], /text\/csv/);
+    assert.match(file.headers['content-disposition'], /Work-tracker-Content-Integration-2026-03\.csv/);
+    const lines = file.text.replace(/^﻿/, '').split('\r\n');
+    assert.ok(lines[0].startsWith('"","Target","1-Mar","2-Mar","3-Mar"'));
+    const row = (label) => lines.find((line) => line.startsWith(`"${label}"`));
+    // 1 Mar is a Sunday (0), 2 Mar has nothing, 3 Mar: target 80, 105 done.
+    assert.ok(row('Wasim Office').startsWith('"Wasim Office",80,0,"",80'));
+    assert.ok(row('Daily Achieved').length);
+    assert.ok(lines.some((line) => line.startsWith('"Difference (Daily Target-Achieved)",25,')));
+    assert.ok(lines.includes('"Comments"'));
+    assert.ok(lines.some((line) => line.startsWith('"Wasim Office","3-Mar","Wasim Office ·')));
+  });
 });
 
 describe('work tracker: removing set work', () => {
