@@ -45,13 +45,13 @@ export async function assessLeave(user, input, { forAdmin = false } = {}) {
   // Days taken as a half: on a one-day leave that is its session; on a
   // longer one each must be a working day of the leave, named once.
   let halfDays = [];
-  // Each working day of a longer leave with half days, and how much of it
-  // is taken, so the mail can name the full days as well as the halves.
+  // Each working day of a longer leave and how much of it is taken, for the
+  // mail's "Leave breakdown".
   let dayParts = [];
   if (wanted.length && input.from === input.to) {
     if (wanted.length > 1 || wanted[0].date !== input.from) throw badRequest("Pick the half day from the leave's own date.");
     session = wanted[0].session;
-  } else if (wanted.length) {
+  } else if (input.from !== input.to && !leaveType.restrictedHolidayOnly) {
     const list = new Map((await leaveDayList({ from, to })).map((item) => [item.date, item.off]));
     const seen = new Set();
     for (const half of wanted) {

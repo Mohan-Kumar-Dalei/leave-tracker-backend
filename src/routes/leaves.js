@@ -10,6 +10,8 @@ import { cleanAddresses } from '../services/contacts.js';
 import {
   applicationDraft,
   applicationMail,
+  closingOf,
+  leaveBreakdown,
   cancellationMail,
   REASON_PLACEHOLDER,
   reasonFromLetter,
@@ -78,6 +80,9 @@ router.post('/preview', validate({ body: previewSchema }), async (req, res) => {
     availableAfter: leaveType.tracksBalance ? balance.available - days : null,
     // The apply form builds the mail from these and swaps the sentence when the dates change.
     sentence: requestSentence(leave, leaveType.name),
+    // A longer leave's days, one line each, which the form swaps too.
+    breakdown: leaveBreakdown(leave),
+    closing: closingOf(leave),
     draft: applicationDraft({ employee: req.user, leave, typeName: leaveType.name }),
   });
 });

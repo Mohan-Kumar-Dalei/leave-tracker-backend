@@ -283,10 +283,30 @@ describe('applying for leave', () => {
     assert.equal(preview.body.days, 2);
     assert.equal(preview.body.available, 3);
     assert.equal(preview.body.availableAfter, 1);
-    assert.match(
-      preview.body.sentence,
-      /from \(07\/03\/2031 to 10\/03\/2031\): 07\/03\/2031 \(second half\), 08\/03\/2031 \(full day\) and 10\/03\/2031 \(first half\)/,
+    // The mail: the days in figures, then each working day on its own line.
+    assert.equal(preview.body.sentence, 'I would like to request 2 days of Casual from 07/03/2031 to 10/03/2031');
+    assert.equal(
+      preview.body.breakdown,
+      [
+        'Leave breakdown:',
+        '• 07/03/2031 (Friday): Second half',
+        '• 08/03/2031 (Saturday): Full day',
+        '• 10/03/2031 (Monday): First half',
+      ].join('\n'),
     );
+    assert.match(
+      preview.body.draft,
+      /from 07\/03\/2031 to 10\/03\/2031 due to \[reason\]\.\n\nLeave breakdown:\n• 07\/03\/2031 \(Friday\): Second half\n[\s\S]*\n\nPlease let me know if any handover details are needed\. Kindly consider and approve my request\.\n\nThanks & Regards,/,
+    );
+    // A longer leave of full days is broken down too; one day reads as before.
+    const plain = (
+      await agent.post('/api/leaves/preview').send({ leaveTypeId: casual.id, from: '2031-03-07', to: '2031-03-08' }).expect(200)
+    ).body;
+    assert.equal(plain.breakdown, 'Leave breakdown:\n• 07/03/2031 (Friday): Full day\n• 08/03/2031 (Saturday): Full day');
+    const single = (await agent.post('/api/leaves/preview').send({ leaveTypeId: casual.id, from: '2031-03-07', to: '2031-03-07' }).expect(200))
+      .body;
+    assert.equal(single.breakdown, '');
+    assert.match(single.sentence, /one day of leave \(Casual\) on \(07\/03\/2031\)/);
 
     // A weekend, a date outside the leave, or the same date twice is refused.
     for (const halfDays of [
@@ -769,7 +789,7 @@ describe('leave mail text and CC', () => {
       .post('/api/leaves/preview')
       .send({ leaveTypeId: casual.id, from: '2031-04-07', to: '2031-04-08' })
       .expect(200);
-    assert.match(body.sentence, /two days of leave .* on \(07\/04\/2031 and 08\/04\/2031\)/);
+    assert.equal(body.sentence, 'I would like to request 2 days of Casual from 07/04/2031 to 08/04/2031');
     assert.match(body.draft, /due to \[reason\]\./);
   });
 

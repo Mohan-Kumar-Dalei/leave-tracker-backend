@@ -39,23 +39,6 @@ const PART_WORD = { full: 'full day', first: 'first half', second: 'second half'
 
 const andList = (each) => (each.length === 1 ? each[0] : `${each.slice(0, -1).join(', ')} and ${each.at(-1)}`);
 
-// ": 27/11/2026 (first half), 28/11/2026 (full day) and 30/11/2026 (second
-// half)" for a longer leave with half days: every working day in order, with
-// full days next to each other said as one stretch.
-function partsPhrase(dayParts) {
-  const runs = [];
-  for (const item of dayParts) {
-    const last = runs.at(-1);
-    if (item.part === 'full' && last?.part === 'full') last.to = item.date;
-    else runs.push({ part: item.part, from: item.date, to: item.date });
-  }
-  return `: ${andList(
-    runs.map((run) =>
-      run.from === run.to ? `${slash(run.from)} (${PART_WORD[run.part]})` : `${slash(run.from)} to ${slash(run.to)} (full days)`,
-    ),
-  )}`;
-}
-
 // Without the day list (a saved leave being cancelled), the half days alone.
 function halvesPhrase(halfDays = []) {
   if (!halfDays.length) return '';
@@ -63,14 +46,27 @@ function halvesPhrase(halfDays = []) {
   return `, with ${each.length === 1 ? 'a half day' : 'half days'} on ${andList(each)}`;
 }
 
-function datesPhrase({ from, to, session, halfDays, dayParts }) {
+function datesPhrase({ from, to, session, halfDays }) {
   if (from === to) {
     const half = session === 'first' ? ', first half' : session === 'second' ? ', second half' : '';
     return `on (${slash(from)}${half})`;
   }
-  const detail = halfDays?.length && dayParts?.length ? partsPhrase(dayParts) : halvesPhrase(halfDays);
-  if (nextDay(from) === to) return `on (${slash(from)} and ${slash(to)})${detail}`;
-  return `from (${slash(from)} to ${slash(to)})${detail}`;
+  if (nextDay(from) === to) return `on (${slash(from)} and ${slash(to)})${halvesPhrase(halfDays)}`;
+  return `from (${slash(from)} to ${slash(to)})${halvesPhrase(halfDays)}`;
+}
+
+// A leave of several days, with how much of each working day is taken.
+const longer = (leave) => leave.from !== leave.to && leave.dayParts?.length > 0;
+
+const PART_TITLE = { full: 'Full day', first: 'First half', second: 'Second half' };
+const weekdayOf = (day) => new Date(`${day}T00:00:00.000Z`).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
+
+// "Leave breakdown:" then each working day of a longer leave, one line each:
+// "• 01/12/2026 (Tuesday): First half". Weekly offs and holidays are left out.
+export function leaveBreakdown(leave) {
+  if (!longer(leave)) return '';
+  const lines = leave.dayParts.map((item) => `• ${slash(item.date)} (${weekdayOf(item.date)}): ${PART_TITLE[item.part]}`);
+  return ['Leave breakdown:', ...lines].join('\n');
 }
 
 // "Personal work." becomes "due to personal work". A reason that already
@@ -90,15 +86,35 @@ export const designationOf = (person) => person.designation || (person.role === 
 
 // The part of the letter that depends on the form. The apply form swaps it
 // when the dates change, and keeps whatever else the employee typed.
+// A longer leave reads "I would like to request 2.5 days of Casual
+// Leave/Sick Leave from 01/12/2026 to 04/12/2026", with its days broken
+// down after it; one day reads as before.
 export const requestSentence = (leave, typeName) =>
-  `I would like to request ${daysInWords(leave.days)} of leave (${typeName}) ${datesPhrase(leave)}`;
+  longer(leave)
+    ? `I would like to request ${leave.days} ${leave.days === 1 ? 'day' : 'days'} of ${typeName} from ${slash(leave.from)} to ${slash(leave.to)}`
+    : `I would like to request ${daysInWords(leave.days)} of leave (${typeName}) ${datesPhrase(leave)}`;
+
+// The line before the sign-off: a longer leave asks about handover too.
+export const closingOf = (leave) =>
+  longer(leave)
+    ? 'Please let me know if any handover details are needed. Kindly consider and approve my request.'
+    : 'Kindly consider and approve my leave request.';
 
 export function applicationDraft({ employee, leave, typeName, reason }) {
   const because = reason ? reasonPhrase(reason) : `due to ${REASON_PLACEHOLDER}`;
+  if (longer(leave)) {
+    return [
+      `Hi ${env.LEAVE_MAIL_GREETING},`,
+      `${requestSentence(leave, typeName)} ${because}.`,
+      leaveBreakdown(leave),
+      closingOf(leave),
+      `Thanks & Regards,\n${employee.name}`,
+    ].join('\n\n');
+  }
   return [
     `Hi ${env.LEAVE_MAIL_GREETING},`,
     `${requestSentence(leave, typeName)} ${because}.`,
-    'Kindly consider and approve my leave request.',
+    closingOf(leave),
     `Thanks & Regards,\n${employee.name}`,
   ].join('\n\n');
 }
