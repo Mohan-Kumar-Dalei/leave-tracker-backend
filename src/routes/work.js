@@ -53,7 +53,7 @@ const sourceUrl = z
   .max(500)
   .refine((value) => value === '' || /^https?:\/\/\S+$/i.test(value), 'Use a link that starts with http:// or https://');
 // What came of the work: up to 20 lines of a label and a count.
-const breakdown = z.array(z.strictObject({ label: z.string().trim().min(1, 'Name it, like Fixed').max(40), count })).max(20);
+const breakdown = z.array(z.strictObject({ label: z.string().trim().min(1, 'Name it, like Fixed').max(80), count })).max(20);
 
 // The comment a day's counts become, in the shape the team writes them: each
 // piece of work (the sheet it was done on) with how many were done, then what
@@ -73,12 +73,13 @@ const headingOf = (entry) =>
   entry.category && !entry.task.toLowerCase().includes(entry.category.toLowerCase()) ? `${entry.category} - ${entry.task}` : entry.task;
 // The day's custom comment ends it, once for all the work, comma separated:
 //   Comment :- Site down, Feed moved
-const dayCommentText = (entries, notes = []) =>
+const dayCommentText = (entries, notes = [], counts = []) =>
   [
     ...entries.flatMap((entry) => {
       const done = entry.achieved ?? entry.breakdown.reduce((sum, line) => sum + line.count, 0);
       return [`${headingOf(entry)}:- ${done}`, ...entry.breakdown.map((line) => `${line.label} :- ${line.count}`)];
     }),
+    ...counts.map((line) => `${line.label} :- ${line.count}`),
     ...(notes.length ? [`Comment :- ${notes.join(', ')}`] : []),
   ]
     .map((line) => `${line}\n${RULE}`)
@@ -92,14 +93,15 @@ async function writeDayComment(user, date, author) {
     WorkDayNote.findOne({ user, date }),
   ]);
   const notes = dayNote?.notes ?? [];
+  const counts = dayNote?.counts ?? [];
   // The older kind, one comment for each piece of work, gives way to this one.
   await WorkComment.deleteMany({ user, date, entry: { $ne: null } });
   const existing = await WorkComment.findOne({ user, date, fromCounts: true });
-  if (!entries.length && !notes.length) {
+  if (!entries.length && !notes.length && !counts.length) {
     if (existing) await existing.deleteOne();
     return;
   }
-  const text = dayCommentText(entries, notes);
+  const text = dayCommentText(entries, notes, counts);
   if (!existing) {
     await WorkComment.create({ user, date, author, text, fromCounts: true });
   } else if (existing.text !== text) {
@@ -442,18 +444,40 @@ router.post(
   },
 );
 
-// The day's custom comment, for all of a person's work that day, written as
-// the team writes the day's comment (line by line, or with commas):
-//   Sourcing Error Report:- 50
-//   Fixed :- 38
-//   Highlight To Tech Team :- 10
-// A line naming a piece of the day's work starts it (its number is what was
-// achieved); the lines under it are its counts. Any other text is kept as
-// notes. Empty takes the custom comment away (the counts stay).
+// The day's custom comment, for all of a person's work that day, in either
+// of the team's two ways (line by line, or with commas):
+//   Sourcing Error Report:- 50          a piece of work and what was achieved,
+//   Fixed :- 38                         then its counts under it;
+// or a name and its count at the end, comma separated:
+//   Sourcing_Error_Report_Nov & Dec_2026 5, Highlighted Sourcing Issues 22
+// Each "name number" is a count for the report. It counts under the piece
+// of work it names (by its name or its sheet), else under the one named
+// last; before any is named, under the day itself (All work in the report).
+// Any other text is kept as notes. Empty takes it away (the counts stay).
 const squash = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
 function readCustomComment(text, entries) {
   const pieces = new Map();
   const notes = [];
+  const dayCounts = new Map();
+  // A "name number" item names a piece of work when either holds the other
+  // (by its name or its sheet's): "Sourcing_Error_Report_Nov & Dec_2026".
+  const workIn = (name) => {
+    const wanted = squash(name);
+    if (wanted.length < 6) return null;
+    return (
+      entries.find((entry) =>
+        [entry.task, headingOf(entry), entry.sourceName]
+          .filter(Boolean)
+          .map(squash)
+          .some((one) => one.length >= 6 && (wanted.includes(one) || one.includes(wanted))),
+      ) ?? null
+    );
+  };
+  const add = (lines, label, value) => {
+    if (label.length > 80) throw badRequest(`Keep "${label.slice(0, 20)}…" under 80 characters.`);
+    const key = label.toLowerCase();
+    lines.set(key, { label: lines.get(key)?.label ?? label, count: (lines.get(key)?.count ?? 0) + value });
+  };
   const workNamed = (name) => {
     const wanted = squash(name);
     if (!wanted) return null;
@@ -474,6 +498,16 @@ function readCustomComment(text, entries) {
       let line = part.trim();
       if (!line || /^[-=_~.\s]+$/.test(line)) continue;
       const counted = line.match(/^(.+?)\s*:-?\s*(\d+(?:\.\d+)?)$/);
+      const named = !counted && line.match(/^(.+?)\s+(\d+(?:\.\d+)?)$/);
+      if (named) {
+        const label = named[1].trim();
+        const value = Number(named[2]);
+        if (!Number.isInteger(value * 2) || value > 100000) throw badRequest(`Use a whole number for ${label}.`);
+        const work = workIn(label);
+        if (work) current = work;
+        add(current ? pieceOf(current).lines : dayCounts, label, value);
+        continue;
+      }
       if (!counted) {
         line = line.replace(/^comment\s*:-?\s*/i, '').trim();
         if (!line) continue;
@@ -493,14 +527,12 @@ function readCustomComment(text, entries) {
       if (!entries.length) throw badRequest('There is no work on this day to count.');
       if (!current)
         throw badRequest(`Start with the name of your work and what you did, like "${headingOf(entries[0])}:- 50", then its counts.`);
-      if (label.length > 40) throw badRequest(`Keep "${label.slice(0, 20)}…" under 40 characters.`);
-      const lines = pieceOf(current).lines;
-      const key = label.toLowerCase();
-      lines.set(key, { label: lines.get(key)?.label ?? label, count: (lines.get(key)?.count ?? 0) + value });
+      add(pieceOf(current).lines, label, value);
     }
   }
   if (notes.length > 30) throw badRequest('Keep it to 30 notes.');
-  return { pieces, notes };
+  if (dayCounts.size > 30) throw badRequest('Keep it to 30 counts.');
+  return { pieces, notes, counts: [...dayCounts.values()] };
 }
 
 router.put(
@@ -512,7 +544,7 @@ router.put(
     const person = await rightsOver(req.user, user, parseDay(date));
     if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
     const entries = await WorkEntry.find({ user, date: parseDay(date) }).sort({ createdAt: 1, _id: 1 });
-    const { pieces, notes } = readCustomComment(text, entries);
+    const { pieces, notes, counts } = readCustomComment(text, entries);
     // Its counts become the work's counts (and the heading's number what was
     // achieved), so the report charts them under their kind of work.
     for (const { entry, achieved, lines } of pieces.values()) {
@@ -521,13 +553,26 @@ router.put(
       entry.filledBy = req.user._id;
       await entry.save();
     }
+    // A changed custom comment holds all the day's counts: work it no longer
+    // names loses the counts it gave before.
+    if (text && (await WorkDayNote.exists({ user, date: parseDay(date) }))) {
+      for (const entry of entries) {
+        if (pieces.has(entry.id) || !entry.breakdown?.length) continue;
+        entry.breakdown = [];
+        await entry.save();
+      }
+    }
     if (text) {
-      await WorkDayNote.findOneAndUpdate({ user, date: parseDay(date) }, { text, notes, updatedBy: req.user._id }, { upsert: true });
+      await WorkDayNote.findOneAndUpdate(
+        { user, date: parseDay(date) },
+        { text, notes, counts, updatedBy: req.user._id },
+        { upsert: true },
+      );
     } else {
       await WorkDayNote.deleteOne({ user, date: parseDay(date) });
     }
     await writeDayComment(user, parseDay(date), req.user._id);
-    res.json({ notes, counted: [...pieces.values()].map(({ entry }) => entry.task) });
+    res.json({ notes, counts, counted: [...pieces.values()].map(({ entry }) => entry.task) });
     broadcastChange();
   },
 );

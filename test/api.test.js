@@ -2588,6 +2588,32 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
       dayComments[0].text.includes(['Fixed :- 4', 'PDF Story :- 1', 'Working Fine :- 19', '3rd Party Content :- 1'].join(`\n${rule}\n`)),
     );
     assert.ok(dayComments[0].text.endsWith(`Comment :- Site was slow today\n${rule}`));
+    // The other way the team writes it: a name and its count at the end,
+    // comma separated. Each is a count for the report, under the work it
+    // names, or the one named before it; before any, under the day itself.
+    const commaWay = [
+      'Sourcing_Error_Report_Nov & Dec_2026 5,',
+      '-----------------------------------------------',
+      'Highlighted Sourcing Issues 22,',
+      '-----------------------------------------------',
+      'Work Assignment & Doubt Clearing & Rechecking 10, Sourcing Issues | New Integration Request 65',
+    ].join('\n');
+    assert.deepEqual((await note(commaWay).expect(200)).body.counts, []);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    const pieceNamed = (task) => sheet.entries.find((entry) => entry.task === task).breakdown.map((line) => [line.label, line.count]);
+    assert.deepEqual(pieceNamed('Sourcing Error Report'), [
+      ['Sourcing_Error_Report_Nov & Dec_2026', 5],
+      ['Highlighted Sourcing Issues', 22],
+      ['Work Assignment & Doubt Clearing & Rechecking', 10],
+    ]);
+    assert.deepEqual(pieceNamed('New Integration Request'), [['Sourcing Issues | New Integration Request', 65]]);
+    const dayFirst = (await note('Highlighted Sourcing Issues 22, Sourcing Error Report 5').expect(200)).body;
+    assert.deepEqual(dayFirst.counts, [{ label: 'Highlighted Sourcing Issues', count: 22 }]);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    assert.deepEqual(sheet.dayNotes[0].counts, [{ label: 'Highlighted Sourcing Issues', count: 22 }]);
+    assert.match(sheet.comments.find((comment) => comment.fromBreakdown).text, /Highlighted Sourcing Issues :- 22/);
+    // The changed comment no longer names New Integration Request: its old counts go.
+    assert.deepEqual(sheet.entries.find((entry) => entry.task === 'New Integration Request').breakdown, []);
     // Add a line is off while the custom comment is there.
     await wasim
       .put('/api/work/entries')
@@ -2602,7 +2628,9 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await note('').expect(200);
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     assert.deepEqual(sheet.dayNotes, []);
-    assert.equal(sheet.entries.find((entry) => entry.task === 'Sourcing Error Report').breakdown.length, 3);
+    assert.deepEqual(sheet.entries.find((entry) => entry.task === 'Sourcing Error Report').breakdown, [
+      { label: 'Sourcing Error Report', count: 5 },
+    ]);
     await wasim
       .put('/api/work/entries')
       .send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'Fixed', count: 1 }] })

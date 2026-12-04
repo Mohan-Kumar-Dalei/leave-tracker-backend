@@ -29,7 +29,7 @@ const workEntrySchema = new mongoose.Schema(
     // What came of it, as the person counts it ("Fixed 46", "Working fine
     // 22"...). It is also written as their comment on the day.
     breakdown: {
-      type: [{ _id: false, label: { type: String, trim: true, maxlength: 40 }, count: { type: Number, min: 0, max: 100000 } }],
+      type: [{ _id: false, label: { type: String, trim: true, maxlength: 80 }, count: { type: Number, min: 0, max: 100000 } }],
       default: [],
     },
   },

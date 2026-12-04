@@ -105,7 +105,7 @@ export async function sheetFor(viewer, { department, month }) {
     WorkComment.find({ user: { $in: ids }, date: { $gte: start, $lte: end } })
       .sort({ createdAt: 1 })
       .populate('author', 'name'),
-    WorkDayNote.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).select('user date text notes'),
+    WorkDayNote.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).select('user date text notes counts'),
   ]);
 
   // Working days someone is on approved leave: full, or which half (first or
@@ -223,7 +223,13 @@ export async function sheetFor(viewer, { department, month }) {
       })),
     ],
     // Each person's custom comment per day: as written, and its notes.
-    dayNotes: dayNotes.map((note) => ({ user: String(note.user), date: toDayString(note.date), text: note.text ?? '', notes: note.notes })),
+    dayNotes: dayNotes.map((note) => ({
+      user: String(note.user),
+      date: toDayString(note.date),
+      text: note.text ?? '',
+      notes: note.notes,
+      counts: (note.counts ?? []).map((line) => ({ label: line.label, count: line.count })),
+    })),
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
     types: (await workTypes(department)).map((type) => ({ id: type.id, name: type.name, outcomes: type.outcomes ?? [] })),
     canLead: viewerIsLead,

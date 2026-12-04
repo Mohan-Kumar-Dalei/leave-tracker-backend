@@ -16,6 +16,12 @@ const workDayNoteSchema = new mongoose.Schema(
     // As written, to edit it again.
     text: { type: String, trim: true, maxlength: 4000, default: '' },
     notes: { type: [{ type: String, trim: true, maxlength: 120 }], default: [] },
+    // Counts that name none of the day's work ("Highlighted Sourcing Issues
+    // 22" before any work is named): the day's own, in the report's All work.
+    counts: {
+      type: [{ _id: false, label: { type: String, trim: true, maxlength: 80 }, count: { type: Number, min: 0, max: 100000 } }],
+      default: [],
+    },
     updatedBy: { type: ObjectId, ref: 'User' },
   },
   {
