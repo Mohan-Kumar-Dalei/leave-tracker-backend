@@ -147,11 +147,11 @@ router.post(
   async (req, res) => {
     const { date, checkIn, checkOut, reason } = req.valid.body;
     const today = officeToday();
-    if (date > today) throw badRequest('A day to come cannot be regularized.');
+    // Days gone by only: today is still running on its own check-ins.
+    if (date >= today) throw badRequest('Only a day gone by can be regularized.');
     if (date < toDayString(addDays(parseDay(today), -env.REGULARIZATION_DAYS))) {
       throw badRequest(`Only the last ${env.REGULARIZATION_DAYS} days can be regularized.`);
     }
-    if (date === today && atClock(today, checkOut) > new Date()) throw badRequest('Today can only be regularized up to now.');
     const [days] = [...(await attendanceFor([req.user], date, date)).values()];
     const shown = days[0];
     if (['weekend', 'holiday', 'leave'].includes(shown.status))

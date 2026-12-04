@@ -3177,6 +3177,7 @@ describe('attendance', () => {
     await ask(one, { checkOut: '09:00' }).expect(400);
     await ask(sunday()).expect(400);
     await ask('2999-01-01').expect(400);
+    await ask(today()).expect(400);
     await ask(back(60)).expect(400);
     const sent = (await ask(one).expect(201)).body;
     assert.deepEqual(

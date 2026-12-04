@@ -14,7 +14,7 @@ import { isWeekend } from './leaveDays.js';
 //   - a full day's hours make it Present, a half day's make it a Half day,
 //     less is Absent; with half a day of leave, half a day's hours do;
 //   - a day gone by whose last check-out is missing is Absent until a
-//     regularization puts it right;
+//     regularization puts it right (an approved one makes the day Present);
 //   - weekly offs, public holidays and full days of leave are what they are.
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -113,6 +113,8 @@ export function statusOf({ date, weekend, holiday, leave, record, today, start }
     return { ...base, status: worked.minutes >= needed ? 'present' : 'checked-out' };
   }
   if (worked.open) return { ...base, status: 'absent', missingCheckout: true };
+  // A regularization the approver accepted makes the day Present.
+  if (record?.regularized) return { ...base, status: 'present' };
   if (worked.minutes >= needed) return { ...base, status: 'present' };
   if (!leave && worked.minutes >= env.HALF_DAY_MINUTES) return { ...base, status: 'half-day' };
   return { ...base, status: 'absent' };
