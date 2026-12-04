@@ -2598,6 +2598,22 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
       '-----------------------------------------------',
       'Work Assignment & Doubt Clearing & Rechecking 10, Sourcing Issues | New Integration Request 65',
     ].join('\n');
+    // The popup's preview reads it the same way, and saves nothing.
+    const preview = (
+      await wasim.post('/api/work/day-note/preview').send({ user: worker.id, date: '2026-03-03', text: commaWay }).expect(200)
+    ).body;
+    assert.deepEqual(
+      preview.pieces.map((piece) => [piece.task, piece.lines.map((line) => `${line.label} ${line.count}`)]),
+      [
+        [
+          'Sourcing Error Report',
+          ['Sourcing_Error_Report_Nov & Dec_2026 5', 'Highlighted Sourcing Issues 22', 'Work Assignment & Doubt Clearing & Rechecking 10'],
+        ],
+        ['New Integration Request', ['Sourcing Issues | New Integration Request 65']],
+      ],
+    );
+    assert.equal((await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body.dayNotes[0].text, written);
+    await wasim.post('/api/work/day-note/preview').send({ user: worker.id, date: '2026-03-03', text: 'Fixed :- 2.3' }).expect(400);
     assert.deepEqual((await note(commaWay).expect(200)).body.counts, []);
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     const pieceNamed = (task) => sheet.entries.find((entry) => entry.task === task).breakdown.map((line) => [line.label, line.count]);

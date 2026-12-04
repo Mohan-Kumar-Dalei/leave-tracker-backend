@@ -535,6 +535,31 @@ function readCustomComment(text, entries) {
   return { pieces, notes, counts: [...dayCounts.values()] };
 }
 
+// How a custom comment would be read, without saving it: the counts under
+// each piece of work, the day's own counts and the notes, for the popup to
+// show as it is typed.
+router.post(
+  '/day-note/preview',
+  validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().max(4000, 'Keep it under 4000 characters') }) }),
+  async (req, res) => {
+    const { user, date, text } = req.valid.body;
+    const person = await rightsOver(req.user, user, parseDay(date));
+    if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
+    const entries = await WorkEntry.find({ user, date: parseDay(date) }).sort({ createdAt: 1, _id: 1 });
+    const { pieces, notes, counts } = readCustomComment(text, entries);
+    res.json({
+      pieces: [...pieces.values()].map(({ entry, achieved, lines }) => ({
+        task: entry.task,
+        heading: headingOf(entry),
+        achieved: achieved ?? null,
+        lines: [...lines.values()],
+      })),
+      counts,
+      notes,
+    });
+  },
+);
+
 router.put(
   '/day-note',
   validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().max(4000, 'Keep it under 4000 characters') }) }),
