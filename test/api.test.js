@@ -3375,7 +3375,16 @@ describe('attendance', () => {
     assert.equal(byName['Omar Other'], 'absent');
     const sara = await signIn(worker);
     await sara.get('/api/attendance/team').expect(403);
-    await sara.get('/api/attendance/team-month').expect(403);
+    // The team calendar is for everyone: a colleague sees their own
+    // department, present or absent, but no times and no leave reasons.
+    const mates = (await sara.get(`/api/attendance/team-month?month=${date.slice(0, 7)}`).expect(200)).body;
+    assert.equal(mates.full, false);
+    assert.deepEqual(mates.departments, []);
+    assert.ok(mates.people.every((person) => person.department === 'Sales'));
+    const own = mates.people.find((person) => person.name === 'Sara Worker').days.find((item) => item.date === date);
+    assert.equal(own.status, 'present');
+    assert.equal(own.firstIn, undefined);
+    assert.equal(own.minutes, undefined);
     const grid = (await am.get(`/api/attendance/team-month?month=${date.slice(0, 7)}&department=Sales`).expect(200)).body;
     const gridRow = grid.people.find((person) => person.name === 'Sara Worker');
     assert.equal(gridRow.days.find((item) => item.date === date).status, 'present');

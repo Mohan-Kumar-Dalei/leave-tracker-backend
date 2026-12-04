@@ -272,6 +272,18 @@ async function teamOf(viewer) {
     .select(PERSON_FIELDS);
 }
 
+// The people on the team calendar's Attendance tab: the viewer's team for
+// whoever runs a department, and for everyone else (team leads too) the
+// people of their own department, the same people the Leave tab shows them.
+async function calendarPeopleOf(viewer) {
+  if (await canManage(viewer)) return { people: await teamOf(viewer), full: true };
+  const people = await User.find({ ...notHidden, isActive: true, role: { $ne: 'owner' }, ...peopleIn(await scopeOf(viewer)) })
+    .collation(CASE_INSENSITIVE)
+    .sort({ name: 1 })
+    .select(PERSON_FIELDS);
+  return { people, full: false };
+}
+
 const personJson = (person) => ({
   id: person.id,
   name: person.name,
@@ -305,14 +317,16 @@ router.get('/team', validate({ query: z.object({ date: day.optional() }) }), asy
 
 // The month for the team calendar's Attendance tab: each person and each day
 // (present, absent, half day, leave, holiday, weekly off), optionally one
-// department of the viewer's.
+// department of the viewer's. Colleagues (not whoever runs the department)
+// see only whether someone was present, absent or away, never their times.
 router.get(
   '/team-month',
   validate({ query: z.object({ month: monthParam.optional(), department: z.string().trim().max(60).optional() }) }),
   async (req, res) => {
     const month = req.valid.query.month ?? officeToday().slice(0, 7);
     const wanted = req.valid.query.department?.toLowerCase();
-    const people = (await teamOf(req.user)).filter((person) => !wanted || departmentOf(person).toLowerCase() === wanted);
+    const { people: everyone, full } = await calendarPeopleOf(req.user);
+    const people = everyone.filter((person) => !wanted || departmentOf(person).toLowerCase() === wanted);
     const [year, number] = month.split('-').map(Number);
     const { start, end } = monthRange(year, number - 1);
     const all = await attendanceFor(people, toDayString(start), toDayString(end));
@@ -321,23 +335,30 @@ router.get(
       month,
       today,
       shift: shift(),
-      departments: [...new Set((await teamOf(req.user)).map((person) => departmentOf(person)))].sort(),
+      full,
+      departments: full ? [...new Set(everyone.map((person) => departmentOf(person)))].sort() : [],
       people: people.map((person) => {
         const days = all.get(person.id);
+        const summary = summaryOf(days.filter((item) => item.date <= today));
         return {
           ...personJson(person),
-          summary: summaryOf(days.filter((item) => item.date <= today)),
+          summary: full ? summary : { ...summary, minutes: 0 },
           days: days.map((item) => ({
             date: item.date,
             weekday: item.weekday,
             status: item.status,
-            leave: item.leave,
+            // Like the Leave tab, colleagues see that someone is away, not why.
+            leave: full || !item.leave ? item.leave : { part: item.leave.part },
             holiday: item.holiday,
-            firstIn: item.firstIn,
-            lastOut: item.open ? null : item.lastOut,
-            minutes: item.minutes,
-            missingCheckout: Boolean(item.missingCheckout),
-            regularized: item.regularized,
+            ...(full
+              ? {
+                  firstIn: item.firstIn,
+                  lastOut: item.open ? null : item.lastOut,
+                  minutes: item.minutes,
+                  missingCheckout: Boolean(item.missingCheckout),
+                  regularized: item.regularized,
+                }
+              : {}),
           })),
         };
       }),
