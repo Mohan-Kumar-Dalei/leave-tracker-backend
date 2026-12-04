@@ -19,6 +19,7 @@ import { broadcastChange, notifyUsers } from '../services/notify.js';
 import { canReview, departmentOf, peopleIn, rankOf, reviewersFor, scopeOf } from '../services/scope.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
+import { clockOf } from '../services/attendance.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
 
 // The time tracker, like Zoho People's: everyone logs the hours they spent on
@@ -205,6 +206,39 @@ router.patch(
   },
 );
 
+// Deleting, as in Zoho: only a project or job nobody has logged time to (or
+// is timing now). One with hours keeps them in timesheets and reports, so it
+// is archived instead.
+async function hoursOn(filter) {
+  const [row] = await TimeLog.aggregate([{ $match: filter }, { $group: { _id: null, minutes: { $sum: '$minutes' } } }]);
+  return row?.minutes ?? 0;
+}
+const inHours = (value) => `${Math.floor(value / 60)}h${value % 60 ? ` ${value % 60}m` : ''}`;
+
+router.delete('/projects/:id', validate({ params: idParams }), async (req, res) => {
+  await requireManager(req);
+  const project = await TimeProject.findById(req.valid.params.id);
+  if (!project) throw notFound('That project no longer exists.');
+  const logged = await hoursOn({ project: project._id });
+  if (logged) throw conflict(`${project.name} has ${inHours(logged)} logged, so it cannot be deleted. Archive it instead.`);
+  if (await TimeTimer.exists({ project: project._id }))
+    throw conflict(`Someone's timer is running on ${project.name}. Try again once it stops.`);
+  await TimeJob.deleteMany({ project: project._id });
+  await project.deleteOne();
+  res.status(204).end();
+});
+
+router.delete('/jobs/:id', validate({ params: idParams }), async (req, res) => {
+  await requireManager(req);
+  const job = await TimeJob.findById(req.valid.params.id);
+  if (!job) throw notFound('That job no longer exists.');
+  const logged = await hoursOn({ job: job._id });
+  if (logged) throw conflict(`${job.name} has ${inHours(logged)} logged, so it cannot be deleted. Archive it instead.`);
+  if (await TimeTimer.exists({ job: job._id })) throw conflict(`Someone's timer is running on ${job.name}. Try again once it stops.`);
+  await job.deleteOne();
+  res.status(204).end();
+});
+
 // ----- Days and logs ---------------------------------------------------------
 
 // Each day from `from` to `to` with what makes it different for someone: the
@@ -287,14 +321,31 @@ router.get('/logs', validate({ query: range.and(z.object({ user: objectId.option
   });
 });
 
+const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time like 10:30');
 const logRow = z.strictObject({
   project: objectId,
   job: objectId,
   workItem: text(200).optional(),
   billable: z.boolean().optional(),
   description: text(1000).optional(),
-  minutes,
+  minutes: minutes.optional(),
+  // Or a start and end time, which give the minutes.
+  startTime: clockTime.optional(),
+  endTime: clockTime.optional(),
 });
+const minutesOfClock = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
+
+// A row's minutes: from its start and end time when it has them, else as given.
+function withTimes(row) {
+  if (row.startTime || row.endTime) {
+    if (!row.startTime || !row.endTime) throw badRequest('Give both the start and the end time.');
+    const spent = minutesOfClock(row.endTime) - minutesOfClock(row.startTime);
+    if (spent < 1) throw badRequest('The end time must be after the start time.');
+    return { ...row, minutes: spent };
+  }
+  if (!row.minutes) throw badRequest('Give the hours, or a start and end time.');
+  return { ...row, startTime: '', endTime: '' };
+}
 
 // Checks a row's project and job can take the user's time on the date, and
 // returns the job (whose billable is the row's default).
@@ -331,7 +382,8 @@ router.post(
   '/logs',
   validate({ body: z.strictObject({ date: day, rows: z.array(logRow).min(1, 'Add a row').max(20, 'Add at most 20 rows') }) }),
   async (req, res) => {
-    const { date, rows } = req.valid.body;
+    const { date } = req.valid.body;
+    const rows = req.valid.body.rows.map(withTimes);
     await checkDayOpen(req.user, date);
     const jobs = [];
     for (const row of rows) jobs.push(await checkJob(req.user, date, row));
@@ -362,7 +414,10 @@ async function ownOpenLog(req) {
 
 router.patch('/logs/:id', validate({ params: idParams, body: logRow.partial().extend({ date: day.optional() }) }), async (req, res) => {
   const log = await ownOpenLog(req);
-  const body = req.valid.body;
+  let body = req.valid.body;
+  // New times give new minutes; new hours alone drop the old times.
+  if (body.startTime || body.endTime) body = withTimes(body);
+  else if (body.minutes) body = { ...body, startTime: '', endTime: '' };
   const date = body.date ?? toDayString(log.date);
   await checkDayOpen(req.user, date);
   if (body.project || body.job || body.date) {
@@ -391,7 +446,7 @@ function timerJson(timer) {
   return json;
 }
 
-router.post('/timer/start', validate({ body: logRow.omit({ minutes: true }) }), async (req, res) => {
+router.post('/timer/start', validate({ body: logRow.omit({ minutes: true, startTime: true, endTime: true }) }), async (req, res) => {
   if (await TimeTimer.exists({ user: req.user._id })) throw conflict('Your timer is already running. Stop it first.');
   const job = await checkJob(req.user, today(), req.valid.body);
   await TimeTimer.create({
@@ -427,6 +482,10 @@ router.post('/timer/stop', validate({ body: z.strictObject({ description: text(1
     billable: timer.billable,
     description: req.valid.body.description ?? timer.description,
     minutes: Math.min(spent, room),
+    // The timer's own start and stop, when the time fits in the day as is.
+    ...(spent <= room && clockOf(timer.startedAt) < clockOf(new Date()) && todayString(env.TIMEZONE) === date
+      ? { startTime: clockOf(timer.startedAt), endTime: clockOf(new Date()) }
+      : {}),
     source: 'timer',
   });
   await timer.deleteOne();

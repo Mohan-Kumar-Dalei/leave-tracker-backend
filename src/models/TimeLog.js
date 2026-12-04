@@ -17,6 +17,10 @@ const timeLogSchema = new mongoose.Schema(
     billable: { type: Boolean, default: false },
     description: { type: String, trim: true, maxlength: 1000, default: '' },
     minutes: { type: Number, required: true, min: 1, max: 1440 },
+    // When logged with a start and end time (HH:mm, office clock), as Zoho
+    // allows; empty when only the hours were given.
+    startTime: { type: String, default: '' },
+    endTime: { type: String, default: '' },
     // Logged by hand, or by the timer.
     source: { type: String, enum: ['manual', 'timer'], default: 'manual' },
     timesheet: { type: ObjectId, ref: 'Timesheet', default: null, index: true },

@@ -2826,6 +2826,13 @@ describe('time tracker', () => {
       ['Client work'],
     );
     await am.patch(`/api/time/jobs/${job.id}`).send({ active: false }).expect(200);
+    // Deleting: only what has no time logged; the employee cannot.
+    const spare = (await am.post('/api/time/projects').send({ name: 'Spare' }).expect(201)).body.project;
+    const spareJob = (await am.post('/api/time/jobs').send({ project: spare.id, name: 'Idle' }).expect(201)).body.job;
+    await sara.delete(`/api/time/projects/${spare.id}`).expect(403);
+    await am.delete(`/api/time/jobs/${spareJob.id}`).expect(204);
+    await am.delete(`/api/time/projects/${spare.id}`).expect(204);
+    await am.delete(`/api/time/projects/${spare.id}`).expect(404);
     assert.deepEqual(
       (await sara.get('/api/time/options').expect(200)).body.projects[0].jobs.map((one) => one.name),
       ['Client work'],
@@ -2890,6 +2897,27 @@ describe('time tracker', () => {
     assert.equal(byDate['2026-01-26'].holiday, 'Republic Day');
     assert.deepEqual(byDate['2026-01-27'].leave, { part: 'first', type: 'Casual' });
 
+    // Or logged with a start and end time, as in Zoho: the minutes follow.
+    const timed = (
+      await sara
+        .post('/api/time/logs')
+        .send({ date: '2026-01-29', rows: [{ project: project.id, job: job.id, startTime: '10:00', endTime: '12:30' }] })
+        .expect(201)
+    ).body.logs[0];
+    assert.deepEqual([timed.minutes, timed.startTime, timed.endTime], [150, '10:00', '12:30']);
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-01-29', rows: [{ project: project.id, job: job.id, startTime: '12:30', endTime: '10:00' }] })
+      .expect(400);
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-01-29', rows: [{ project: project.id, job: job.id }] })
+      .expect(400);
+    const changed = (await sara.patch(`/api/time/logs/${timed.id}`).send({ minutes: 60 }).expect(200)).body.log;
+    const am = await signIn(await User.findOne({ name: 'Sales AM' }));
+    assert.match((await am.delete(`/api/time/projects/${project.id}`).expect(409)).body.message, /logged, so it cannot be deleted/);
+    await am.delete(`/api/time/jobs/${job.id}`).expect(409);
+    assert.deepEqual([changed.minutes, changed.startTime], [60, '']);
     // Change and remove a log of one's own; not someone else's.
     const [first] = week.logs;
     await sara.patch(`/api/time/logs/${first.id}`).send({ minutes: 200 }).expect(200);
