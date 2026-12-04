@@ -2534,24 +2534,29 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     ]);
     assert.equal(piece.sourceUrl, 'https://docs.google.com/spreadsheets/d/errors');
     assert.equal(sheet.entries.find((entry) => entry.task === 'New Integration Request').sourceUrl, '');
-    // Custom comments beside the counts: added once each, removable, and
-    // written comma separated into the day's comment.
-    const noteOn = (body) =>
-      wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', ...body });
-    await noteOn({ addNotes: ['Site down', 'Feed moved'] }).expect(200);
-    await noteOn({ addNotes: ['site down', 'Login needed'] }).expect(200);
-    await noteOn({ addNotes: ['x'.repeat(61)] }).expect(400);
-    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
-    assert.deepEqual(sheet.entries.find((entry) => entry.task === 'Sourcing Error Report').notes, [
+    // One custom comment for the whole day, typed comma separated: its
+    // points (each once) end the day's one comment, after all the counts.
+    const note = (text) => wasim.put('/api/work/day-note').send({ user: worker.id, date: '2026-03-03', text });
+    assert.deepEqual((await note('Site down, Feed moved, , site down, Login needed').expect(200)).body.notes, [
       'Site down',
       'Feed moved',
       'Login needed',
     ]);
-    const dayComment = sheet.comments.find((comment) => comment.text.includes('Comment :-'));
-    assert.match(dayComment.text, /Comment :- Site down, Feed moved, Login needed/);
-    await noteOn({ removeNote: 'feed moved' }).expect(200);
+    await note('x'.repeat(81)).expect(400);
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
-    assert.deepEqual(sheet.entries.find((entry) => entry.task === 'Sourcing Error Report').notes, ['Site down', 'Login needed']);
+    assert.deepEqual(sheet.dayNotes, [{ user: worker.id, date: '2026-03-03', notes: ['Site down', 'Feed moved', 'Login needed'] }]);
+    const dayComments = sheet.comments.filter(
+      (comment) => comment.user === worker.id && comment.date === '2026-03-03' && comment.fromBreakdown,
+    );
+    assert.equal(dayComments.length, 1);
+    assert.match(dayComments[0].text, /Fixed :- 60[\s\S]*Comment :- Site down, Feed moved, Login needed\n-{28}$/);
+    // Nobody else's day, and empty takes it away again.
+    const other = await signIn(await makeUser({ name: 'Other Worker', department: 'Content Integration' }));
+    await other.put('/api/work/day-note').send({ user: worker.id, date: '2026-03-03', text: 'Mine' }).expect(403);
+    await note('').expect(200);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    assert.deepEqual(sheet.dayNotes, []);
+    assert.doesNotMatch(sheet.comments.find((comment) => comment.fromBreakdown).text, /Comment :-/);
   });
 
   it('shows a full day of leave as 0, with a Leave comment', async () => {

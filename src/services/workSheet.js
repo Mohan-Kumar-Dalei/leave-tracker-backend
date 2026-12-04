@@ -5,6 +5,7 @@ import Holiday from '../models/Holiday.js';
 import Leave from '../models/Leave.js';
 import User from '../models/User.js';
 import WorkComment from '../models/WorkComment.js';
+import WorkDayNote from '../models/WorkDayNote.js';
 import WorkEntry from '../models/WorkEntry.js';
 import { workTypes } from '../models/WorkType.js';
 import { monthRange, toDayString, todayString } from '../utils/dates.js';
@@ -95,7 +96,7 @@ export async function sheetFor(viewer, { department, month }) {
     );
 
   const ids = people.map((person) => person._id);
-  const [entries, holidays, leaves, comments] = await Promise.all([
+  const [entries, holidays, leaves, comments, dayNotes] = await Promise.all([
     WorkEntry.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).sort({ date: 1, task: 1 }),
     Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('name date'),
     Leave.find({ user: { $in: ids }, status: 'approved', from: { $lte: end }, to: { $gte: start } }).select(
@@ -104,6 +105,7 @@ export async function sheetFor(viewer, { department, month }) {
     WorkComment.find({ user: { $in: ids }, date: { $gte: start, $lte: end } })
       .sort({ createdAt: 1 })
       .populate('author', 'name'),
+    WorkDayNote.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).select('user date notes'),
   ]);
 
   // Working days someone is on approved leave: full, or which half (first or
@@ -220,6 +222,8 @@ export async function sheetFor(viewer, { department, month }) {
         mine: comment.author ? comment.author.id === viewer.id : false,
       })),
     ],
+    // Each person's custom comment per day (the points typed comma separated).
+    dayNotes: dayNotes.map((note) => ({ user: String(note.user), date: toDayString(note.date), notes: note.notes })),
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
     types: (await workTypes(department)).map((type) => ({ id: type.id, name: type.name, outcomes: type.outcomes ?? [] })),
     canLead: viewerIsLead,

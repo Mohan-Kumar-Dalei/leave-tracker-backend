@@ -32,10 +32,6 @@ const workEntrySchema = new mongoose.Schema(
       type: [{ _id: false, label: { type: String, trim: true, maxlength: 40 }, count: { type: Number, min: 0, max: 100000 } }],
       default: [],
     },
-    // Custom comments the person adds beside the counts (typed comma
-    // separated: "Site down, Feed moved"). They go into the day's comment
-    // too, and into the report.
-    notes: { type: [{ type: String, trim: true, maxlength: 60 }], default: [] },
   },
   {
     timestamps: true,
