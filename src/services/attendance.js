@@ -93,7 +93,7 @@ export function workedOf(record, day) {
 }
 
 // What a day was for someone. `leave` is 'full', 'first', 'second' or null.
-export function statusOf({ date, weekend, holiday, leave, record, today, start }) {
+export function statusOf({ date, weekend, holiday, leave, record, today, start, joined = null }) {
   const worked = workedOf(record, date);
   const base = {
     minutes: worked.minutes,
@@ -106,7 +106,11 @@ export function statusOf({ date, weekend, holiday, leave, record, today, start }
   if (weekend) return { ...base, status: 'weekend' };
   if (holiday) return { ...base, status: 'holiday' };
   if (leave === 'full') return { ...base, status: 'leave' };
-  if (!record?.sessions?.length && (!start || date < start)) return { ...base, status: 'none' };
+  // Nothing before someone joined, nor before attendance started; but today
+  // everyone who has joined is either in or yet to check in.
+  if (!record?.sessions?.length && ((joined && date < joined) || (date !== today && (!start || date < start)))) {
+    return { ...base, status: 'none' };
+  }
   const needed = leave ? env.HALF_DAY_MINUTES : env.FULL_DAY_MINUTES;
   if (date === today) {
     if (!record?.sessions?.length) return { ...base, status: 'not-yet' };
@@ -168,7 +172,7 @@ export async function attendanceFor(people, from, to) {
         holiday,
         leave,
         sessions: record ? record.toJSON().sessions : [],
-        ...statusOf({ date, weekend, holiday, leave: leave?.part ?? null, record, today, start: from0 }),
+        ...statusOf({ date, weekend, holiday, leave: leave?.part ?? null, record, today, start: from0, joined }),
       });
     }
     result.set(id(person), days);

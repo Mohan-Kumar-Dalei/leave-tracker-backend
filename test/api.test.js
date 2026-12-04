@@ -2380,14 +2380,18 @@ describe('work tracker: where and what came of it', () => {
     const wasim = await signIn(worker);
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing', achieved: 40 }).expect(200);
 
+    // Private (the default): the manager sees none of its work.
     const boss = await signIn(manager);
+    await boss.get('/api/work/departments?month=2026-03').expect(403);
+    // Its assistant manager makes it public; now the manager sees it.
+    const assistant = await signIn(am);
+    await assistant.patch('/api/work/visibility').send({ public: true }).expect(200);
     const { items } = (await boss.get('/api/work/departments?month=2026-03').expect(200)).body;
     assert.deepEqual(
       items.map((item) => [item.name, item.on, item.people, item.target, item.achieved]),
       [['Content Integration', true, 3, 100, 40]],
     );
     // An assistant manager sees only the department they run.
-    const assistant = await signIn(am);
     const mine = (await assistant.get('/api/work/departments?month=2026-03').expect(200)).body.items;
     assert.deepEqual(
       mine.map((item) => item.name),
@@ -2836,8 +2840,9 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const opsLead = await makeUser({ name: 'Ops Lead', department: 'Ops', teamLead: true });
     const opsWorker = await makeUser({ name: 'Ops Worker', department: 'Ops' });
     const ciWorker = await makeUser({ name: 'CI Worker', department: 'Content Integration' });
-    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [ciAm._id], workTracker: true });
-    await Department.create({ name: 'Ops', manager: manager._id, admins: [opsAm._id], workTracker: true });
+    // Both made their work public, so the manager sees it.
+    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [ciAm._id], workTracker: true, workPublic: true });
+    await Department.create({ name: 'Ops', manager: manager._id, admins: [opsAm._id], workTracker: true, workPublic: true });
     const boss = await signIn(manager);
     const ci = await signIn(ciAm);
     const ops = await signIn(opsAm);
@@ -3261,9 +3266,11 @@ describe('attendance', () => {
     const { worker, other } = await crew();
     const sara = await signIn(worker);
     assert.equal((await sara.get('/api/attendance/status').expect(200)).body.status, 'not-yet');
+    // Before anyone has ever checked in, everyone is yet to check in today.
+    const omar = await signIn(other);
+    assert.equal((await dayOf(sara, today())).status, 'not-yet');
     const first = (await sara.post('/api/attendance/check-in').expect(201)).body;
     // Colleagues see who is In, Out or yet to check in, without times.
-    const omar = await signIn(other);
     const seen = (await omar.get('/api/attendance/presence').expect(200)).body.presence;
     assert.equal(seen[worker.id], 'in');
     assert.equal(seen[other.id], 'not-yet');
@@ -3414,5 +3421,51 @@ describe('attendance', () => {
     assert.equal(saraRow.getCell(2 + Number(date.slice(8))).value, 'P');
     assert.equal(book.getWorksheet('Check-ins').rowCount, 2);
     void other;
+  });
+});
+
+describe('work tracker: public or private', () => {
+  beforeEach(async () => {
+    await Department.init();
+    await Department.deleteMany({});
+  });
+
+  it('lets only the assistant manager open the work to the managers', async () => {
+    const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Content Integration', designation: 'Manager' });
+    const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
+    const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
+    const outsider = await makeUser({ name: 'Sales One', department: 'Sales' });
+    await Department.create([
+      { name: 'Content Integration', manager: manager._id, admins: [am._id], workTracker: true },
+      { name: 'Sales', manager: manager._id },
+    ]);
+    const [boss, assistant, tara, wasim, sales] = await Promise.all([manager, am, lead, worker, outsider].map(signIn));
+
+    // Private: its own people and its assistant manager see the work; the
+    // manager and HR do not, nor anyone of another department.
+    const sheet = (await assistant.get('/api/work/sheet').expect(200)).body;
+    assert.deepEqual(sheet.visibility, { public: false, canChange: true });
+    assert.deepEqual((await tara.get('/api/work/sheet').expect(200)).body.visibility, { public: false, canChange: false });
+    await wasim.get('/api/work/sheet').expect(200);
+    await boss.get('/api/work/sheet?department=Content Integration').expect(403);
+    await sales.get('/api/work/sheet?department=Content Integration').expect(403);
+    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, false);
+
+    // Only the assistant manager may change it.
+    await tara.patch('/api/work/visibility').send({ public: true }).expect(403);
+    await wasim.patch('/api/work/visibility').send({ public: true }).expect(403);
+    await boss.patch('/api/work/visibility').send({ public: true, department: 'Content Integration' }).expect(403);
+    await assistant.patch('/api/work/visibility').send({ public: true }).expect(200);
+
+    // Public: the manager and HR see it; another department still does not.
+    const open = (await boss.get('/api/work/sheet?department=Content Integration').expect(200)).body;
+    assert.deepEqual(open.visibility, { public: true, canChange: false });
+    await sales.get('/api/work/sheet?department=Content Integration').expect(403);
+    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, true);
+
+    // Private again: closed to them once more.
+    await assistant.patch('/api/work/visibility').send({ public: false }).expect(200);
+    await boss.get('/api/work/sheet?department=Content Integration').expect(403);
   });
 });

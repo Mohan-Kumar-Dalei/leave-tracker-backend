@@ -12,7 +12,7 @@ import WorkEntry from '../models/WorkEntry.js';
 import WorkType, { workTypeNamed, workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
 import { CASE_INSENSITIVE, memberFilter } from '../services/departments.js';
-import { departmentOf, peopleIn, rankOf, scopeOf } from '../services/scope.js';
+import { departmentOf, peopleIn, rankOf, scopeOf, setsWorkVisibility } from '../services/scope.js';
 import { csvFor, departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
 import { workTrackerAllowed } from '../services/workTrackerDepartments.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
@@ -24,7 +24,9 @@ const router = Router();
 // The work tracker is only for departments that turned it on.
 router.use(async (req, _res, next) => {
   try {
-    if (!(await departmentsFor(req.user)).length) return next(forbidden('The work tracker is not turned on for your department.'));
+    if (!(await departmentsFor(req.user)).length) {
+      return next(forbidden('The work tracker is not on for your department, or no department has made its work public.'));
+    }
     return next();
   } catch (error) {
     return next(error);
@@ -127,8 +129,32 @@ async function loadSheet(req) {
   const month = req.valid.query.month ?? thisMonth();
   const department = await pickDepartment(req.user, req.valid.query.department);
   const sheet = await sheetFor(req.user, { department, month });
-  return { ...sheet, departments: await departmentsFor(req.user) };
+  return { ...sheet, departments: await departmentsFor(req.user), visibility: await visibilityOf(req.user, department) };
 }
+
+// Whether a department's work is public, and whether the viewer may change it.
+async function visibilityOf(user, name) {
+  const department = await Department.findOne({ name }).collation(CASE_INSENSITIVE).select('name admins workPublic');
+  return { public: Boolean(department?.workPublic), canChange: Boolean(department) && (await setsWorkVisibility(user, department)) };
+}
+
+// Makes a department's work public (its managers and HR see it too) or
+// private (only its own people). Its assistant manager only.
+router.patch(
+  '/visibility',
+  validate({ body: z.strictObject({ department: z.string().trim().max(60).optional(), public: z.boolean() }) }),
+  async (req, res) => {
+    const name = await pickDepartment(req.user, req.valid.body.department);
+    const department = await Department.findOne({ name }).collation(CASE_INSENSITIVE);
+    if (!department || !(await setsWorkVisibility(req.user, department))) {
+      throw forbidden('Only the assistant manager can make the work public or private.');
+    }
+    department.workPublic = req.valid.body.public;
+    await department.save();
+    broadcastChange();
+    res.json({ visibility: { public: department.workPublic, canChange: true } });
+  },
+);
 
 // Every department the viewer looks after, for a manager over several: how
 // many people each has and, where the work tracker is on, the month's target
@@ -138,6 +164,8 @@ router.get('/departments', validate({ query: z.object({ month: monthParam.option
   const month = req.valid.query.month ?? thisMonth();
   const today = todayString(env.TIMEZONE);
   const scope = await scopeOf(req.user);
+  // A department's work shows only where the viewer may open it.
+  const open = new Set((await departmentsFor(req.user)).map((name) => name.toLowerCase()));
   // Only departments that may use the work tracker are listed.
   const departments = (
     await Department.find(scope ? { name: { $in: scope } } : {})
@@ -154,6 +182,7 @@ router.get('/departments', validate({ query: z.object({ month: monthParam.option
       items.push({ id: department.id, name: department.name, on: false, people, target: null, achieved: null });
       continue;
     }
+    if (!open.has(department.name.toLowerCase())) continue;
     const sheet = await sheetFor(req.user, { department: department.name, month });
     const counted = sheet.entries.filter((entry) => toDayString(entry.date) <= today);
     items.push({

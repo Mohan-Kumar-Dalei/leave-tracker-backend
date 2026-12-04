@@ -11,8 +11,7 @@ import { workTypes } from '../models/WorkType.js';
 import { monthRange, toDayString, todayString } from '../utils/dates.js';
 import { toCsv } from '../utils/http.js';
 import { memberFilter } from './departments.js';
-import { departmentOf, peopleIn, scopeOf } from './scope.js';
-import { workTrackerAllowed } from './workTrackerDepartments.js';
+import { departmentOf, peopleIn, workDepartmentsFor } from './scope.js';
 
 // The work tracker: the daily target sheet the team kept in Google Sheets,
 // in the app. A team lead (or the assistant manager or manager) sets each
@@ -22,17 +21,9 @@ import { workTrackerAllowed } from './workTrackerDepartments.js';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-// The departments someone can open the sheet for: their own, or every one
-// they run (a manager sees the whole company).
-// Only departments with the work tracker turned on count.
-export async function departmentsFor(user) {
-  const on = (await Department.find({ workTracker: true }).sort({ name: 1 }).select('name'))
-    .map((department) => department.name)
-    .filter(workTrackerAllowed);
-  const scope = await scopeOf(user);
-  if (!scope) return on;
-  return on.filter((name) => scope.some((mine) => mine.toLowerCase() === name.toLowerCase()));
-}
+// The departments someone can open the sheet for: see workDepartmentsFor
+// (their own, those they run, and public ones in their care).
+export const departmentsFor = workDepartmentsFor;
 
 // How senior someone is, as scope.js counts it, but for many people at once:
 // manager 2, assistant manager 1, everyone else 0.

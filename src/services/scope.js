@@ -35,15 +35,45 @@ export async function withPosition(user) {
   return { ...user.toJSON(), position: await positionOf(user), workTracker: await workTrackerFor(user) };
 }
 
-// Whether someone sees the work tracker: their department has it on (a
-// manager sees it for every department that has it on).
-export async function workTrackerFor(user) {
-  const on = (await Department.find({ workTracker: true }).select('name')).filter((department) => workTrackerAllowed(department.name));
-  if (!on.length) return false;
+// The departments whose work someone may open, of those with the work
+// tracker on: their own and those they help run as an assistant manager,
+// always; any other they look after (a manager, HR) only once its assistant
+// manager made its work public. A manager or HR never sees a private
+// department's work, even their own; nobody sees another department's work
+// unless it is public and in their care.
+export async function workDepartmentsFor(user) {
+  const on = (await Department.find({ workTracker: true }).sort({ name: 1 }).select('name admins workPublic')).filter((department) =>
+    workTrackerAllowed(department.name),
+  );
+  if (!on.length) return [];
+  const id = String(user._id ?? user.id);
+  const rank = await rankOf(user);
+  const mine = departmentOf(user).toLowerCase();
   const scope = await scopeOf(user);
-  if (!scope) return true;
-  const names = new Set(on.map((department) => department.name.toLowerCase()));
-  return scope.some((name) => names.has(name.toLowerCase()));
+  const inCare = (name) => !scope || scope.some((theirs) => theirs.toLowerCase() === name.toLowerCase());
+  return on
+    .filter((department) => {
+      const runs = (department.admins ?? []).some((admin) => String(admin) === id);
+      const member = rank <= 1 && department.name.toLowerCase() === mine;
+      return runs || member || (department.workPublic && inCare(department.name));
+    })
+    .map((department) => department.name);
+}
+
+// Whether someone sees the work tracker at all.
+export async function workTrackerFor(user) {
+  return (await workDepartmentsFor(user)).length > 0;
+}
+
+// Whether someone may make a department's work public or private: its
+// assistant manager only (not its manager, not HR).
+export async function setsWorkVisibility(user, department) {
+  if ((await rankOf(user)) !== 1) return false;
+  const id = String(user._id ?? user.id);
+  return (
+    (department.admins ?? []).some((admin) => String(admin) === id) ||
+    (user.role === 'admin' && departmentOf(user).toLowerCase() === department.name.toLowerCase())
+  );
 }
 
 // How senior someone is, for who may change whom: the owner (HR), then a
