@@ -2534,29 +2534,79 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     ]);
     assert.equal(piece.sourceUrl, 'https://docs.google.com/spreadsheets/d/errors');
     assert.equal(sheet.entries.find((entry) => entry.task === 'New Integration Request').sourceUrl, '');
-    // One custom comment for the whole day, typed comma separated: its
-    // points (each once) end the day's one comment, after all the counts.
+    // The custom comment, written as the team writes the day's comment: its
+    // counts become each piece of work's counts (and so the report's charts),
+    // and the day's one comment comes out in the same format.
     const note = (text) => wasim.put('/api/work/day-note').send({ user: worker.id, date: '2026-03-03', text });
-    assert.deepEqual((await note('Site down, Feed moved, , site down, Login needed').expect(200)).body.notes, [
-      'Site down',
-      'Feed moved',
-      'Login needed',
-    ]);
-    await note('x'.repeat(81)).expect(400);
+    const written = [
+      'Sourcing Error Report:- 50',
+      '----------------------------',
+      'Fixed :- 38',
+      '----------------------------',
+      'Highlight To Tech Team :- 10',
+      '----------------------------',
+      'Integration Fixed :- 2',
+      '----------------------------',
+      'Sourcing Issues New Integration Request:- 25',
+      '----------------------------',
+      'Fixed :- 4, PDF Story :- 1, Working Fine :- 19',
+      '3rd Party Content :- 1',
+      'Site was slow today',
+    ].join('\n');
+    const saved = (await note(written).expect(200)).body;
+    assert.deepEqual(saved.notes, ['Site was slow today']);
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
-    assert.deepEqual(sheet.dayNotes, [{ user: worker.id, date: '2026-03-03', notes: ['Site down', 'Feed moved', 'Login needed'] }]);
+    const byTask = Object.fromEntries(sheet.entries.map((entry) => [entry.task, entry]));
+    assert.equal(byTask['Sourcing Error Report'].achieved, 50);
+    assert.deepEqual(byTask['Sourcing Error Report'].breakdown, [
+      { label: 'Fixed', count: 38 },
+      { label: 'Highlight To Tech Team', count: 10 },
+      { label: 'Integration Fixed', count: 2 },
+    ]);
+    assert.equal(byTask['New Integration Request'].achieved, 25);
+    assert.deepEqual(
+      byTask['New Integration Request'].breakdown.map((line) => [line.label, line.count]),
+      [
+        ['Fixed', 4],
+        ['PDF Story', 1],
+        ['Working Fine', 19],
+        ['3rd Party Content', 1],
+      ],
+    );
+    assert.equal(sheet.dayNotes[0].text, written);
     const dayComments = sheet.comments.filter(
       (comment) => comment.user === worker.id && comment.date === '2026-03-03' && comment.fromBreakdown,
     );
     assert.equal(dayComments.length, 1);
-    assert.match(dayComments[0].text, /Fixed :- 60[\s\S]*Comment :- Site down, Feed moved, Login needed\n-{28}$/);
-    // Nobody else's day, and empty takes it away again.
+    const rule = '-'.repeat(28);
+    assert.ok(
+      dayComments[0].text.includes(
+        ['Sourcing Error Report:- 50', 'Fixed :- 38', 'Highlight To Tech Team :- 10', 'Integration Fixed :- 2'].join(`\n${rule}\n`),
+      ),
+    );
+    assert.ok(
+      dayComments[0].text.includes(['Fixed :- 4', 'PDF Story :- 1', 'Working Fine :- 19', '3rd Party Content :- 1'].join(`\n${rule}\n`)),
+    );
+    assert.ok(dayComments[0].text.endsWith(`Comment :- Site was slow today\n${rule}`));
+    // Add a line is off while the custom comment is there.
+    await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'Fixed', count: 1 }] })
+      .expect(409);
+    // Counts need the work's name first when there is more than one piece of work.
+    assert.match((await note('Fixed :- 3').expect(400)).body.message, /Start with the name of your work/);
+    await note('Sourcing Error Report:- 2.3').expect(400);
+    // Nobody else's day; empty takes it away (the counts stay), and Add a line works again.
     const other = await signIn(await makeUser({ name: 'Other Worker', department: 'Content Integration' }));
     await other.put('/api/work/day-note').send({ user: worker.id, date: '2026-03-03', text: 'Mine' }).expect(403);
     await note('').expect(200);
     sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
     assert.deepEqual(sheet.dayNotes, []);
-    assert.doesNotMatch(sheet.comments.find((comment) => comment.fromBreakdown).text, /Comment :-/);
+    assert.equal(sheet.entries.find((entry) => entry.task === 'Sourcing Error Report').breakdown.length, 3);
+    await wasim
+      .put('/api/work/entries')
+      .send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', addBreakdown: [{ label: 'Fixed', count: 1 }] })
+      .expect(200);
   });
 
   it('shows a full day of leave as 0, with a Leave comment', async () => {

@@ -338,6 +338,9 @@ router.put(
     const filling = achieved !== undefined || overtime !== undefined || counts !== undefined || more !== undefined;
     if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
     if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
+    if (more !== undefined && (await WorkDayNote.exists({ user, date: parseDay(date) }))) {
+      throw conflict('The counts for this day come from your custom comment. Change them there.');
+    }
 
     const kind = await typeNamed(req.valid.body.category, person.department);
     let entry = await WorkEntry.findOne({ user, date: parseDay(date), task: work });
@@ -439,32 +442,92 @@ router.post(
   },
 );
 
-// The day's custom comment, for all of a person's work that day: typed comma
-// separated, kept as its points (each once), and written at the end of the
-// day's comment. Empty takes it away.
+// The day's custom comment, for all of a person's work that day, written as
+// the team writes the day's comment (line by line, or with commas):
+//   Sourcing Error Report:- 50
+//   Fixed :- 38
+//   Highlight To Tech Team :- 10
+// A line naming a piece of the day's work starts it (its number is what was
+// achieved); the lines under it are its counts. Any other text is kept as
+// notes. Empty takes the custom comment away (the counts stay).
+const squash = (value) => value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+function readCustomComment(text, entries) {
+  const pieces = new Map();
+  const notes = [];
+  const workNamed = (name) => {
+    const wanted = squash(name);
+    if (!wanted) return null;
+    return (
+      entries.find((entry) => [entry.task, headingOf(entry), `${entry.category} ${entry.task}`].some((one) => squash(one) === wanted)) ??
+      entries.find((entry) => squash(entry.task).length >= 6 && wanted.endsWith(squash(entry.task))) ??
+      null
+    );
+  };
+  const pieceOf = (entry) => {
+    if (!pieces.has(entry.id)) pieces.set(entry.id, { entry, achieved: undefined, lines: new Map() });
+    return pieces.get(entry.id);
+  };
+  // With one piece of work that day, counts may come without its name.
+  let current = entries.length === 1 ? entries[0] : null;
+  for (const row of text.split(/\r?\n/)) {
+    for (const part of row.split(',')) {
+      let line = part.trim();
+      if (!line || /^[-=_~.\s]+$/.test(line)) continue;
+      const counted = line.match(/^(.+?)\s*:-?\s*(\d+(?:\.\d+)?)$/);
+      if (!counted) {
+        line = line.replace(/^comment\s*:-?\s*/i, '').trim();
+        if (!line) continue;
+        if (line.length > 120) throw badRequest('Keep each note under 120 characters.');
+        if (!notes.some((was) => was.toLowerCase() === line.toLowerCase())) notes.push(line);
+        continue;
+      }
+      const label = counted[1].trim();
+      const value = Number(counted[2]);
+      if (!Number.isInteger(value * 2) || value > 100000) throw badRequest(`Use a whole number for ${label}.`);
+      const work = workNamed(label);
+      if (work) {
+        current = work;
+        pieceOf(work).achieved = value;
+        continue;
+      }
+      if (!entries.length) throw badRequest('There is no work on this day to count.');
+      if (!current)
+        throw badRequest(`Start with the name of your work and what you did, like "${headingOf(entries[0])}:- 50", then its counts.`);
+      if (label.length > 40) throw badRequest(`Keep "${label.slice(0, 20)}…" under 40 characters.`);
+      const lines = pieceOf(current).lines;
+      const key = label.toLowerCase();
+      lines.set(key, { label: lines.get(key)?.label ?? label, count: (lines.get(key)?.count ?? 0) + value });
+    }
+  }
+  if (notes.length > 30) throw badRequest('Keep it to 30 notes.');
+  return { pieces, notes };
+}
+
 router.put(
   '/day-note',
-  validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().max(1000, 'Keep it under 1000 characters') }) }),
+  validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().max(4000, 'Keep it under 4000 characters') }) }),
   async (req, res) => {
     const { user, date, text } = req.valid.body;
     if (date > todayString(env.TIMEZONE)) throw badRequest('Write it on the day or after it, not before.');
     const person = await rightsOver(req.user, user, parseDay(date));
     if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
-    const notes = [];
-    for (const part of text.split(',')) {
-      const note = part.trim();
-      if (!note) continue;
-      if (note.length > 80) throw badRequest('Keep each point under 80 characters, with commas between them.');
-      if (!notes.some((was) => was.toLowerCase() === note.toLowerCase())) notes.push(note);
+    const entries = await WorkEntry.find({ user, date: parseDay(date) }).sort({ createdAt: 1, _id: 1 });
+    const { pieces, notes } = readCustomComment(text, entries);
+    // Its counts become the work's counts (and the heading's number what was
+    // achieved), so the report charts them under their kind of work.
+    for (const { entry, achieved, lines } of pieces.values()) {
+      entry.breakdown = [...lines.values()];
+      if (achieved !== undefined) entry.achieved = achieved;
+      entry.filledBy = req.user._id;
+      await entry.save();
     }
-    if (notes.length > 30) throw badRequest('Keep it to 30 points.');
-    if (notes.length) {
-      await WorkDayNote.findOneAndUpdate({ user, date: parseDay(date) }, { notes, updatedBy: req.user._id }, { upsert: true });
+    if (text) {
+      await WorkDayNote.findOneAndUpdate({ user, date: parseDay(date) }, { text, notes, updatedBy: req.user._id }, { upsert: true });
     } else {
       await WorkDayNote.deleteOne({ user, date: parseDay(date) });
     }
     await writeDayComment(user, parseDay(date), req.user._id);
-    res.json({ notes });
+    res.json({ notes, counted: [...pieces.values()].map(({ entry }) => entry.task) });
     broadcastChange();
   },
 );
