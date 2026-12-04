@@ -106,10 +106,14 @@ export function statusOf({ date, weekend, holiday, leave, record, today, start, 
   if (weekend) return { ...base, status: 'weekend' };
   if (holiday) return { ...base, status: 'holiday' };
   if (leave === 'full') return { ...base, status: 'leave' };
-  // Nothing before someone joined, nor before attendance started; but today
-  // everyone who has joined is either in or yet to check in.
-  if (!record?.sessions?.length && ((joined && date < joined) || (date !== today && (!start || date < start)))) {
-    return { ...base, status: 'none' };
+  // Nothing before someone joined, nor before attendance started, for anyone:
+  // a test check-in from before then does not make the day Absent for one
+  // person while everyone else's is blank. A regularization the approver
+  // accepted still counts. Today everyone who has joined is either in or yet
+  // to check in.
+  const early = (joined && date < joined) || (date !== today && (!start || date < start));
+  if (early && !record?.regularized && !(date === today && record?.sessions?.length)) {
+    return { ...base, minutes: 0, firstIn: null, lastOut: null, open: false, status: 'none' };
   }
   const needed = leave ? env.HALF_DAY_MINUTES : env.FULL_DAY_MINUTES;
   if (date === today) {

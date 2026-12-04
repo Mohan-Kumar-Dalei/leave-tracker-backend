@@ -3267,6 +3267,25 @@ describe('attendance', () => {
     return { manager, assistant, worker, other };
   }
 
+  it('shows nothing before attendance started, for everyone, even a day someone checked in to try it', async () => {
+    const { statusOf } = await import('../src/services/attendance.js');
+    const [tried, started] = pastDays(2);
+    const at = (clock) => atClock(tried, clock);
+    const open = { sessions: [{ in: at('10:00'), out: null }] };
+    const short = { sessions: [{ in: at('10:00'), out: at('11:00') }] };
+    for (const record of [open, short, null]) {
+      assert.equal(statusOf({ date: tried, record, today: today(), start: started }).status, 'none');
+    }
+    assert.equal(statusOf({ date: tried, record: open, today: today(), start: started }).minutes, 0);
+    // From the day it started, the same check-ins count.
+    assert.equal(statusOf({ date: tried, record: open, today: today(), start: tried }).status, 'absent');
+    assert.equal(statusOf({ date: tried, record: null, today: today(), start: tried }).status, 'absent');
+    // An accepted regularization still makes the day Present.
+    assert.equal(statusOf({ date: tried, record: { ...short, regularized: true }, today: today(), start: started }).status, 'present');
+    // Before someone joined, the same.
+    assert.equal(statusOf({ date: tried, record: open, today: today(), start: tried, joined: started }).status, 'none');
+  });
+
   it('checks in and out, more than once a day', async () => {
     const { worker, other } = await crew();
     const sara = await signIn(worker);
