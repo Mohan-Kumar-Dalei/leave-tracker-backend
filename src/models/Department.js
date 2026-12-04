@@ -17,6 +17,11 @@ const departmentSchema = new mongoose.Schema(
     manager: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     admins: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     joinCode: { type: String, select: false },
+    // Whether the department keeps its work to itself. Shared (the default),
+    // HR and the managers see its work too; private, only its own people and
+    // its assistant managers do. Only an assistant manager changes it. People
+    // of other departments never see it.
+    workPrivate: { type: Boolean, default: false },
   },
   { timestamps: true },
 );

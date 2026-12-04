@@ -94,7 +94,7 @@ The same chain is used for leave, timesheets and attendance regularizations.
 
 ### Work Tracker
 
-- Only the departments in `WORK_TRACKER_DEPARTMENTS` (Content Integration) can turn it on.
+- Every department has it. A department's own people and assistant managers see its work; HR and the managers see it too unless its assistant manager makes it private. Other departments never see it.
 - Team leads and assistant managers set daily targets; each person fills in what they achieved and what came of it (counts per outcome). The counts are written as the day's comment in the team's format.
 - Sundays, public holidays and full days of leave count as zero. The Excel export keeps the sheet's colours, formulas and comment notes.
 

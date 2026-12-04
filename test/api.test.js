@@ -8,7 +8,6 @@ process.env.JWT_ACCESS_SECRET ??= 'test-secret-test-secret-test-secret-1234';
 process.env.MONGO_URI ??= 'mongodb://localhost:27017/';
 process.env.CLIENT_ORIGINS = 'http://localhost:5173';
 process.env.WEEKEND_DAYS = '0';
-process.env.WORK_TRACKER_DEPARTMENTS = 'Content Integration,Ops';
 
 const { default: bcrypt } = await import('bcryptjs');
 const { default: mongoose } = await import('mongoose');
@@ -2360,7 +2359,7 @@ describe('work tracker: where and what came of it', () => {
     assert.ok(lines.some((line) => line.startsWith('"Wasim Office","3-Mar","Wasim Office ·')));
   });
 
-  it('shows an assistant manager their department and the month so far, and a manager nothing', async () => {
+  it('shows an assistant manager their department and the month so far, and a manager every shared one', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Head Office', designation: 'Manager' });
     const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
@@ -2380,10 +2379,18 @@ describe('work tracker: where and what came of it', () => {
     const wasim = await signIn(worker);
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing', achieved: 40 }).expect(200);
 
-    // A department's work stays in it: the manager sees none of it.
+    // The manager sees every department that has not made its work private.
     const boss = await signIn(manager);
-    await boss.get('/api/work/departments?month=2026-03').expect(403);
-    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, false);
+    const all = (await boss.get('/api/work/departments?month=2026-03').expect(200)).body.items;
+    assert.deepEqual(
+      all.map((item) => item.name),
+      ['Content Integration', 'Head Office', 'Sales'],
+    );
+    assert.deepEqual(
+      all.filter((item) => item.name === 'Content Integration').map((item) => [item.people, item.target, item.achieved]),
+      [[3, 100, 40]],
+    );
+    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, true);
     // Its assistant manager sees the department they run, with the month so far.
     const assistant = await signIn(am);
     const { items } = (await assistant.get('/api/work/departments?month=2026-03').expect(200)).body;
@@ -2425,7 +2432,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await Promise.all([Department.deleteMany({}), WorkEntry.deleteMany({}), WorkType.deleteMany({})]);
   });
 
-  it('is always on for the departments set for it, for their own people only', async () => {
+  it('is on for every department, with no switch to turn it off', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
     const assistant = await makeUser({ role: 'admin', name: 'Ops AM', department: 'Ops', designation: 'Assistant Manager' });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops' });
@@ -2438,16 +2445,16 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     assert.equal((await wasim.get('/api/auth/me').expect(200)).body.user.workTracker, true);
     await wasim.get('/api/work/sheet').expect(200);
     await am.get('/api/work/sheet').expect(200);
-    // There is no switch any more.
+    // There is no switch.
     await am.patch(`/api/departments/${ops.id}/work-tracker`).send({ on: false }).expect(404);
-    // Its manager does not see the work, nor does another department, which
-    // has no work tracker at all.
+    // Its manager sees the work too, while it is not private.
     const boss = await signIn(manager);
-    await boss.get('/api/work/sheet').expect(403);
-    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, false);
+    assert.equal((await boss.get('/api/work/sheet?department=Ops').expect(200)).body.department, 'Ops');
+    // Every other department has its own.
     const sales = await signIn(other);
-    await sales.get('/api/work/sheet').expect(403);
-    assert.equal((await sales.get('/api/auth/me').expect(200)).body.user.workTracker, false);
+    assert.equal((await sales.get('/api/auth/me').expect(200)).body.user.workTracker, true);
+    assert.equal((await sales.get('/api/work/sheet').expect(200)).body.department, 'Sales');
+    await sales.get('/api/work/sheet?department=Ops').expect(403);
   });
 
   it('gives a kind of work with several pieces, each with its target, and adds up counts', async () => {
@@ -2856,9 +2863,9 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await ops.get('/api/work/types?department=Content Integration').expect(403);
     const ciSourcing = (await ci.get('/api/work/types').expect(200)).body.items.find((type) => type.name === 'Sourcing');
     await ops.delete(`/api/work/types/${ciSourcing.id}`).expect(403);
-    // The manager sees neither department's work.
-    await boss.get('/api/work/types?department=Ops').expect(403);
-    await boss.get('/api/work/sheet?department=Ops').expect(403);
+    // The manager sees both, neither being private.
+    assert.deepEqual(names((await boss.get('/api/work/types?department=Ops').expect(200)).body), ['Snapshot', 'Sourcing']);
+    await boss.get('/api/work/sheet?department=Ops').expect(200);
     // Someone running both sees each, one at a time, and their sheets.
     assert.deepEqual(names((await both.get('/api/work/types?department=Ops').expect(200)).body), ['Snapshot', 'Sourcing']);
     assert.equal(names((await both.get('/api/work/types?department=Content Integration').expect(200)).body).length, 3);
@@ -3422,36 +3429,63 @@ describe('attendance', () => {
   });
 });
 
-describe('work tracker: the work stays in its department', () => {
+describe('work tracker: private work', () => {
   beforeEach(async () => {
     await Department.init();
     await Department.deleteMany({});
   });
 
-  it('shows the work to its own people and assistant manager, and to nobody above or outside', async () => {
+  it('shows the work to the managers and HR until its assistant manager makes it private, and never to another department', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Content Integration', designation: 'Manager' });
     const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
     const outsider = await makeUser({ name: 'Sales One', department: 'Sales' });
+    // HR cannot sign in for now, so what HR may open is asked of scope.js.
+    const owner = await makeUser({ role: 'owner', name: 'HR Person', department: 'HR' });
+    const { workDepartmentsFor } = await import('../src/services/scope.js');
     await Department.create([
       { name: 'Content Integration', manager: manager._id, admins: [am._id] },
       { name: 'Sales', manager: manager._id },
     ]);
     const [boss, assistant, tara, wasim, sales] = await Promise.all([manager, am, lead, worker, outsider].map(signIn));
+    const CI = 'Content Integration';
 
-    for (const insider of [assistant, tara, wasim]) {
-      const sheet = (await insider.get('/api/work/sheet').expect(200)).body;
-      assert.equal(sheet.department, 'Content Integration');
-      assert.equal(sheet.visibility, undefined);
+    // Shared by default: HR and the manager see it, another department does not.
+    assert.equal((await boss.get(`/api/work/sheet?department=${CI}`).expect(200)).body.department, CI);
+    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, true);
+    assert.deepEqual(await workDepartmentsFor(owner), [CI, 'Sales']);
+    await sales.get(`/api/work/sheet?department=${CI}`).expect(403);
+    // Only the assistant manager has the switch.
+    assert.deepEqual((await assistant.get('/api/work/sheet').expect(200)).body.visibility, { private: false, canChange: true });
+    assert.deepEqual((await wasim.get('/api/work/sheet').expect(200)).body.visibility, { private: false, canChange: false });
+    for (const other of [boss, tara, wasim]) {
+      await other.patch('/api/work/visibility').send({ department: CI, private: true }).expect(403);
     }
-    // Not the manager (even of this department), nor another department.
-    await boss.get('/api/work/sheet?department=Content Integration').expect(403);
-    await boss.get('/api/work/sheet.xlsx?department=Content Integration').expect(403);
-    await sales.get('/api/work/sheet?department=Content Integration').expect(403);
-    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, false);
-    // And nobody can open it to them: there is no public switch.
-    await assistant.patch('/api/work/visibility').send({ public: true }).expect(404);
-    await boss.get('/api/work/sheet?department=Content Integration').expect(403);
+
+    // Private: HR and the manager lose it, its own people keep it.
+    const made = await assistant.patch('/api/work/visibility').send({ private: true }).expect(200);
+    assert.deepEqual(made.body.visibility, { private: true, canChange: true });
+    await boss.get(`/api/work/sheet?department=${CI}`).expect(403);
+    await boss.get(`/api/work/sheet.xlsx?department=${CI}`).expect(403);
+    assert.deepEqual(await workDepartmentsFor(owner), ['Sales']);
+    assert.deepEqual(
+      (await boss.get('/api/work/departments').expect(200)).body.items.map((item) => item.name),
+      ['Sales'],
+    );
+    assert.equal((await boss.get('/api/work/sheet').expect(200)).body.department, 'Sales');
+    for (const insider of [assistant, tara, wasim]) {
+      assert.equal((await insider.get('/api/work/sheet').expect(200)).body.department, CI);
+    }
+    // With every department private, the manager still has the tab and is told why it is empty.
+    await Department.updateOne({ name: 'Sales' }, { workPrivate: true });
+    const none = await boss.get('/api/work/sheet').expect(403);
+    assert.match(none.body.message ?? none.body.error ?? '', /private/);
+    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, true);
+    assert.deepEqual(await workDepartmentsFor(owner), []);
+
+    // Shared again.
+    await assistant.patch('/api/work/visibility').send({ private: false }).expect(200);
+    await boss.get(`/api/work/sheet?department=${CI}`).expect(200);
   });
 });

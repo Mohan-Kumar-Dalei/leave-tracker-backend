@@ -12,26 +12,13 @@ import WorkEntry from '../models/WorkEntry.js';
 import WorkType, { workTypeNamed, workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
 import { CASE_INSENSITIVE } from '../services/departments.js';
-import { departmentOf, rankOf, workTrackerFor } from '../services/scope.js';
+import { departmentOf, rankOf, setsWorkVisibility } from '../services/scope.js';
 import { csvFor, departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
 
 const router = Router();
-
-// The work tracker is only for the departments that use it, and only for
-// their own people and assistant managers.
-router.use(async (req, _res, next) => {
-  try {
-    if (!(await workTrackerFor(req.user))) {
-      return next(forbidden('The work tracker is not on for your department.'));
-    }
-    return next();
-  } catch (error) {
-    return next(error);
-  }
-});
 
 // The work tracker (see services/workSheet.js). Everyone in a department sees
 // its sheet, as they did in Google Sheets. A team lead sets targets for the
@@ -117,10 +104,10 @@ const sheetQuery = z.object({ month: monthParam.optional(), department: z.string
 
 async function pickDepartment(user, asked) {
   const allowed = await departmentsFor(user);
-  if (!allowed.length) throw forbidden("A department's work is seen only inside that department.");
+  if (!allowed.length) throw forbidden('No department has shared its work with you. Each one keeps it private for now.');
   if (!asked) return allowed.find((name) => name.toLowerCase() === departmentOf(user).toLowerCase()) ?? allowed[0];
   const match = allowed.find((name) => name.toLowerCase() === asked.toLowerCase());
-  if (!match) throw forbidden("A department's work is seen only inside that department.");
+  if (!match) throw forbidden("You cannot open that department's work.");
   return match;
 }
 
@@ -130,11 +117,35 @@ async function loadSheet(req) {
   const month = req.valid.query.month ?? thisMonth();
   const department = await pickDepartment(req.user, req.valid.query.department);
   const sheet = await sheetFor(req.user, { department, month });
-  return { ...sheet, departments: await departmentsFor(req.user) };
+  return { ...sheet, departments: await departmentsFor(req.user), visibility: await visibilityOf(req.user, department) };
 }
 
-// Every department whose work the viewer may open (an assistant manager
-// over several): how many people each has, the month's target and what is
+// Whether a department's work is private, and whether the viewer may change it.
+async function visibilityOf(user, name) {
+  const department = await Department.findOne({ name }).collation(CASE_INSENSITIVE).select('name admins workPrivate');
+  return { private: Boolean(department?.workPrivate), canChange: Boolean(department) && (await setsWorkVisibility(user, department)) };
+}
+
+// Makes a department's work private (only its own people see it) or shared
+// (HR and the managers see it too). Its assistant manager only.
+router.patch(
+  '/visibility',
+  validate({ body: z.strictObject({ department: z.string().trim().max(60).optional(), private: z.boolean() }) }),
+  async (req, res) => {
+    const name = await pickDepartment(req.user, req.valid.body.department);
+    const department = await Department.findOne({ name }).collation(CASE_INSENSITIVE);
+    if (!department || !(await setsWorkVisibility(req.user, department))) {
+      throw forbidden('Only the assistant manager can make the work private or shared.');
+    }
+    department.workPrivate = req.valid.body.private;
+    await department.save();
+    broadcastChange();
+    res.json({ visibility: { private: department.workPrivate, canChange: true } });
+  },
+);
+
+// Every department whose work the viewer may open (HR, a manager, or an
+// assistant manager over several): how many people each has, the month's target and what is
 // done so far (days gone by, and today once filled in), as the sheet counts.
 router.get('/departments', validate({ query: z.object({ month: monthParam.optional() }) }), async (req, res) => {
   const month = req.valid.query.month ?? thisMonth();
