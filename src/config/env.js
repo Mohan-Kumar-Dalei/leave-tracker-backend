@@ -26,6 +26,9 @@ const schema = z.object({
 
   TIMEZONE: z.string().default('Asia/Kolkata'),
   WEEKEND_DAYS: z.string().default('0'),
+  // The departments that may use the work tracker (daily targets), comma
+  // separated. Other departments keep track of time another way.
+  WORK_TRACKER_DEPARTMENTS: z.string().default('Content Integration'),
 
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
@@ -111,6 +114,9 @@ export default Object.freeze({
     .map((origin) => origin.trim().replace(/\/$/, ''))
     .filter(Boolean),
   weekendDays: env.WEEKEND_DAYS.split(',').map(Number),
+  workTrackerDepartments: env.WORK_TRACKER_DEPARTMENTS.split(',')
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean),
   mailEnabled: Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS),
   mailAddress: env.MAIL_ADDRESS || env.SMTP_USER || 'leave-tracker@localhost',
   imagekitEnabled: Boolean(env.IMAGEKIT_PUBLIC_KEY && env.IMAGEKIT_PRIVATE_KEY && env.IMAGEKIT_URL_ENDPOINT),

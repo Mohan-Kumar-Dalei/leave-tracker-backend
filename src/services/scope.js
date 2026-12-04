@@ -1,4 +1,5 @@
 import env from '../config/env.js';
+import { workTrackerAllowed } from './workTrackerDepartments.js';
 import Department from '../models/Department.js';
 import User from '../models/User.js';
 import { hiddenUserIds, notHidden } from './hidden.js';
@@ -37,7 +38,7 @@ export async function withPosition(user) {
 // Whether someone sees the work tracker: their department has it on (a
 // manager sees it for every department that has it on).
 export async function workTrackerFor(user) {
-  const on = await Department.find({ workTracker: true }).select('name');
+  const on = (await Department.find({ workTracker: true }).select('name')).filter((department) => workTrackerAllowed(department.name));
   if (!on.length) return false;
   const scope = await scopeOf(user);
   if (!scope) return true;

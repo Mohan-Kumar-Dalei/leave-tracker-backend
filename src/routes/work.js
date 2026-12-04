@@ -13,6 +13,7 @@ import { broadcastChange } from '../services/notify.js';
 import { CASE_INSENSITIVE, memberFilter } from '../services/departments.js';
 import { departmentOf, peopleIn, rankOf, scopeOf } from '../services/scope.js';
 import { csvFor, departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
+import { workTrackerAllowed } from '../services/workTrackerDepartments.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
@@ -126,10 +127,13 @@ router.get('/departments', validate({ query: z.object({ month: monthParam.option
   const month = req.valid.query.month ?? thisMonth();
   const today = todayString(env.TIMEZONE);
   const scope = await scopeOf(req.user);
-  const departments = await Department.find(scope ? { name: { $in: scope } } : {})
-    .collation(CASE_INSENSITIVE)
-    .sort({ name: 1 })
-    .select('name workTracker');
+  // Only departments that may use the work tracker are listed.
+  const departments = (
+    await Department.find(scope ? { name: { $in: scope } } : {})
+      .collation(CASE_INSENSITIVE)
+      .sort({ name: 1 })
+      .select('name workTracker')
+  ).filter((department) => workTrackerAllowed(department.name));
   const items = [];
   for (const department of departments) {
     if (!department.workTracker) {

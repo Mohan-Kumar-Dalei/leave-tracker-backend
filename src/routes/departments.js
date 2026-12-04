@@ -18,6 +18,7 @@ import {
   reportsToFor,
   syncRoles,
 } from '../services/departments.js';
+import { workTrackerAllowed } from '../services/workTrackerDepartments.js';
 import { saveSealedAppPassword } from '../services/appPassword.js';
 import { createWithNextId } from '../services/employeeIds.js';
 import { approvePendingUser, rejectPendingUser } from '../services/pendingUsers.js';
@@ -93,6 +94,8 @@ router.get('/:id', validate({ params: idParams }), async (req, res) => {
       location: department.location,
       managerName: department.managerName,
       workTracker: Boolean(department.workTracker),
+      // Whether this department may use the work tracker at all.
+      workTrackerAllowed: workTrackerAllowed(department.name),
     },
     you: { canChooseAssistant, canInviteAssistant: canChooseAssistant && !lead },
     assistantInvite: invited ? { name: invited.name, email: invited.email } : null,
@@ -150,6 +153,9 @@ router.patch(
   validate({ params: idParams, body: z.strictObject({ on: z.boolean() }) }),
   async (req, res) => {
     const department = await managed(req, req.valid.params.id);
+    if (req.valid.body.on && !workTrackerAllowed(department.name)) {
+      throw badRequest('The work tracker is only for Content Integration.');
+    }
     department.workTracker = req.valid.body.on;
     await department.save();
     res.json({ workTracker: department.workTracker });

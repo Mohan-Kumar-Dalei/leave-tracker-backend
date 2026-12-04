@@ -8,6 +8,7 @@ process.env.JWT_ACCESS_SECRET ??= 'test-secret-test-secret-test-secret-1234';
 process.env.MONGO_URI ??= 'mongodb://localhost:27017/';
 process.env.CLIENT_ORIGINS = 'http://localhost:5173';
 process.env.WEEKEND_DAYS = '0';
+process.env.WORK_TRACKER_DEPARTMENTS = 'Content Integration,Ops';
 
 const { default: bcrypt } = await import('bcryptjs');
 const { default: mongoose } = await import('mongoose');
@@ -2383,11 +2384,7 @@ describe('work tracker: where and what came of it', () => {
     const { items } = (await boss.get('/api/work/departments?month=2026-03').expect(200)).body;
     assert.deepEqual(
       items.map((item) => [item.name, item.on, item.people, item.target, item.achieved]),
-      [
-        ['Content Integration', true, 3, 100, 40],
-        ['Head Office', false, 1, null, null],
-        ['Sales', false, 2, null, null],
-      ],
+      [['Content Integration', true, 3, 100, 40]],
     );
     // An assistant manager sees only the department they run.
     const assistant = await signIn(am);
@@ -2446,9 +2443,14 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await am.patch(`/api/departments/${ops.id}/work-tracker`).send({ on: true }).expect(200);
     assert.equal((await wasim.get('/api/auth/me').expect(200)).body.user.workTracker, true);
     await wasim.get('/api/work/sheet').expect(200);
-    // Another department still does not see it.
+    // Another department still does not see it, and cannot turn it on:
+    // the work tracker is only for the departments set for it.
     const sales = await signIn(other);
     await sales.get('/api/work/sheet').expect(403);
+    const salesDepartment = await Department.findOne({ name: 'Sales' });
+    const boss = await signIn(manager);
+    const refused = await boss.patch(`/api/departments/${salesDepartment.id}/work-tracker`).send({ on: true }).expect(400);
+    assert.match(refused.body.message, /only for Content Integration/);
   });
 
   it('gives a kind of work with several pieces, each with its target, and adds up counts', async () => {

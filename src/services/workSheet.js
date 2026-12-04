@@ -11,6 +11,7 @@ import { monthRange, toDayString, todayString } from '../utils/dates.js';
 import { toCsv } from '../utils/http.js';
 import { memberFilter } from './departments.js';
 import { departmentOf, peopleIn, scopeOf } from './scope.js';
+import { workTrackerAllowed } from './workTrackerDepartments.js';
 
 // The work tracker: the daily target sheet the team kept in Google Sheets,
 // in the app. A team lead (or the assistant manager or manager) sets each
@@ -24,7 +25,9 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 // they run (a manager sees the whole company).
 // Only departments with the work tracker turned on count.
 export async function departmentsFor(user) {
-  const on = (await Department.find({ workTracker: true }).sort({ name: 1 }).select('name')).map((department) => department.name);
+  const on = (await Department.find({ workTracker: true }).sort({ name: 1 }).select('name'))
+    .map((department) => department.name)
+    .filter(workTrackerAllowed);
   const scope = await scopeOf(user);
   if (!scope) return on;
   return on.filter((name) => scope.some((mine) => mine.toLowerCase() === name.toLowerCase()));
