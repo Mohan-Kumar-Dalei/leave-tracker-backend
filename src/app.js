@@ -20,6 +20,7 @@ import workRoutes from './routes/work.js';
 import joinRoutes from './routes/join.js';
 import orgRoutes from './routes/org.js';
 import teamRoutes from './routes/team.js';
+import timeRoutes from './routes/time.js';
 
 export function createApp() {
   const app = express();
@@ -81,6 +82,7 @@ export function createApp() {
   app.use('/api/org', requireAuth, requireOrganiser, orgRoutes);
   app.use('/api/departments', requireAuth, departmentRoutes);
   app.use('/api/work', requireAuth, workRoutes);
+  app.use('/api/time', requireAuth, timeRoutes);
   // Invitations and join links are opened before anyone has an account.
   app.use('/api/join', joinRoutes);
   app.use('/api', requireAuth, catalogRoutes);

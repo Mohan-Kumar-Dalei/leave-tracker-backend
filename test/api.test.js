@@ -2768,3 +2768,295 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
       .expect(400);
   });
 });
+
+describe('time tracker', () => {
+  beforeEach(async () => {
+    const models = await Promise.all(
+      ['TimeProject', 'TimeJob', 'TimeLog', 'TimeTimer', 'Timesheet', 'Notification'].map((name) => import(`../src/models/${name}.js`)),
+    );
+    await Department.init();
+    await Promise.all([Department.deleteMany({}), ...models.map(({ default: model }) => model.deleteMany({}))]);
+    await Promise.all(models.map(({ default: model }) => model.init()));
+  });
+
+  async function team() {
+    const manager = await makeUser({ role: 'admin', name: 'Sales Manager', department: 'Sales', designation: 'Manager' });
+    const assistant = await makeUser({ role: 'admin', name: 'Sales AM', department: 'Sales', designation: 'Assistant Manager' });
+    const worker = await makeUser({ name: 'Sara Worker', department: 'Sales' });
+    const other = await makeUser({ name: 'Omar Other', department: 'Sales' });
+    const outsider = await makeUser({ name: 'Ira Elsewhere', department: 'Finance' });
+    await Department.create({ name: 'Sales', manager: manager._id, admins: [assistant._id] });
+    await Department.create({ name: 'Finance' });
+    return { manager, assistant, worker, other, outsider };
+  }
+
+  async function setUp() {
+    const people = await team();
+    const am = await signIn(people.assistant);
+    const project = (await am.post('/api/time/projects').send({ name: 'Contify (Internal)', client: 'Contify' }).expect(201)).body.project;
+    const job = (await am.post('/api/time/jobs').send({ project: project.id, name: 'Sourcing Rule' }).expect(201)).body.job;
+    const billableJob = (await am.post('/api/time/jobs').send({ project: project.id, name: 'Client work', billable: true }).expect(201))
+      .body.job;
+    return { ...people, am, project, job, billableJob };
+  }
+
+  it('lets only AMs, managers and HR keep projects and jobs, with unique names', async () => {
+    const { worker, am, project, job } = await setUp();
+    const sara = await signIn(worker);
+    await sara.post('/api/time/projects').send({ name: 'Mine' }).expect(403);
+    await sara.post('/api/time/jobs').send({ project: project.id, name: 'Mine' }).expect(403);
+    await sara.get('/api/time/projects').expect(403);
+    await am.post('/api/time/projects').send({ name: 'contify (internal)' }).expect(409);
+    await am.post('/api/time/jobs').send({ project: project.id, name: 'SOURCING RULE' }).expect(409);
+    // Everyone sees the open projects and jobs to log to.
+    const { body } = await sara.get('/api/time/options').expect(200);
+    assert.equal(body.canManage, false);
+    assert.deepEqual(
+      body.projects.map((item) => [item.name, item.jobs.map((one) => one.name)]),
+      [['Contify (Internal)', ['Client work', 'Sourcing Rule']]],
+    );
+    // A job given to some people is only theirs; an archived job is gone.
+    await am
+      .patch(`/api/time/jobs/${job.id}`)
+      .send({ assignees: [worker.id] })
+      .expect(200);
+    const omar = await signIn(await User.findOne({ name: 'Omar Other' }));
+    assert.deepEqual(
+      (await omar.get('/api/time/options').expect(200)).body.projects[0].jobs.map((one) => one.name),
+      ['Client work'],
+    );
+    await am.patch(`/api/time/jobs/${job.id}`).send({ active: false }).expect(200);
+    assert.deepEqual(
+      (await sara.get('/api/time/options').expect(200)).body.projects[0].jobs.map((one) => one.name),
+      ['Client work'],
+    );
+  });
+
+  it('logs a day of time, with leave and holidays on the days, and refuses the impossible', async () => {
+    const { worker, project, job, billableJob } = await setUp();
+    const sara = await signIn(worker);
+    await Holiday.create({ name: 'Republic Day', date: parseDay('2026-01-26') });
+    await Leave.create({
+      user: worker._id,
+      leaveType: casual._id,
+      from: parseDay('2026-01-27'),
+      to: parseDay('2026-01-27'),
+      session: 'first',
+      days: 0.5,
+      year: 2026,
+      reason: 'Errand',
+      status: 'approved',
+    });
+    const { body } = await sara
+      .post('/api/time/logs')
+      .send({
+        date: '2026-01-28',
+        rows: [
+          { project: project.id, job: job.id, workItem: 'Rule 12', description: 'Fixed rules', minutes: 240 },
+          { project: project.id, job: billableJob.id, minutes: 90 },
+        ],
+      })
+      .expect(201);
+    // Billable starts as the job's.
+    assert.deepEqual(
+      body.logs.map((log) => [log.minutes, log.billable]),
+      [
+        [240, false],
+        [90, true],
+      ],
+    );
+    // A job of another project, a day to come, more than 24 hours: no.
+    const other = (
+      await (await signIn(await User.findOne({ name: 'Sales AM' }))).post('/api/time/projects').send({ name: 'Other' }).expect(201)
+    ).body.project;
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-01-28', rows: [{ project: other.id, job: job.id, minutes: 10 }] })
+      .expect(400);
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2999-01-01', rows: [{ project: project.id, job: job.id, minutes: 10 }] })
+      .expect(400);
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-01-28', rows: [{ project: project.id, job: job.id, minutes: 1200 }] })
+      .expect(400);
+
+    const week = (await sara.get('/api/time/logs?from=2026-01-25&to=2026-01-31').expect(200)).body;
+    assert.equal(week.logs.length, 2);
+    assert.equal(week.logs[0].project.name, 'Contify (Internal)');
+    const byDate = Object.fromEntries(week.days.map((one) => [one.date, one]));
+    assert.equal(byDate['2026-01-25'].weekend, true);
+    assert.equal(byDate['2026-01-26'].holiday, 'Republic Day');
+    assert.deepEqual(byDate['2026-01-27'].leave, { part: 'first', type: 'Casual' });
+
+    // Change and remove a log of one's own; not someone else's.
+    const [first] = week.logs;
+    await sara.patch(`/api/time/logs/${first.id}`).send({ minutes: 200 }).expect(200);
+    const omar = await signIn(await User.findOne({ name: 'Omar Other' }));
+    await omar.delete(`/api/time/logs/${first.id}`).expect(404);
+    await sara.delete(`/api/time/logs/${first.id}`).expect(204);
+    // Nobody reads another's logs unless they approve their timesheets.
+    await omar.get(`/api/time/logs?from=2026-01-25&to=2026-01-31&user=${worker.id}`).expect(403);
+  });
+
+  it('runs a timer and logs its time on stop', async () => {
+    const { worker, project, job } = await setUp();
+    const sara = await signIn(worker);
+    const { body } = await sara.post('/api/time/timer/start').send({ project: project.id, job: job.id, workItem: 'Rule 7' }).expect(201);
+    assert.equal(body.timer.job.name, 'Sourcing Rule');
+    await sara.post('/api/time/timer/start').send({ project: project.id, job: job.id }).expect(409);
+    const { default: TimeTimer } = await import('../src/models/TimeTimer.js');
+    await TimeTimer.updateOne({ user: worker._id }, { startedAt: new Date(Date.now() - 95 * 60000) });
+    const stopped = (await sara.post('/api/time/timer/stop').send({ description: 'Done' }).expect(200)).body.log;
+    assert.equal(stopped.minutes, 95);
+    assert.equal(stopped.source, 'timer');
+    assert.equal(stopped.description, 'Done');
+    await sara.post('/api/time/timer/stop').send({}).expect(404);
+  });
+
+  it('sends a timesheet to the AM, locks it, and lets the AM approve or reject it', async () => {
+    const { worker, assistant, other, project, job } = await setUp();
+    const sara = await signIn(worker);
+    const row = { project: project.id, job: job.id, minutes: 480 };
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-02-02', rows: [row] })
+      .expect(201);
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-02-03', rows: [{ ...row, minutes: 420 }] })
+      .expect(201);
+    await sara.post('/api/time/timesheets').send({ from: '2026-02-09', to: '2026-02-15' }).expect(400);
+    const sent = (await sara.post('/api/time/timesheets').send({ from: '2026-02-02', to: '2026-02-08' }).expect(201)).body;
+    assert.equal(sent.timesheet.minutes, 900);
+    assert.deepEqual(
+      sent.reviewers.map((person) => person.name),
+      ['Sales AM'],
+    );
+    await sara.post('/api/time/timesheets').send({ from: '2026-02-03', to: '2026-02-03' }).expect(409);
+
+    // Locked: no new logs on those days, no changes.
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-02-04', rows: [row] })
+      .expect(409);
+    const week = (await sara.get('/api/time/logs?from=2026-02-02&to=2026-02-08').expect(200)).body;
+    await sara.patch(`/api/time/logs/${week.logs[0].id}`).send({ minutes: 60 }).expect(409);
+
+    // The AM sees it to decide, and Sara's logs; a colleague does not.
+    const am = await signIn(assistant);
+    const list = (await am.get('/api/time/timesheets?scope=review&status=pending').expect(200)).body.items;
+    assert.deepEqual(
+      list.map((item) => [item.user.name, item.minutes]),
+      [['Sara Worker', 900]],
+    );
+    const omar = await signIn(other);
+    assert.equal((await omar.get('/api/time/timesheets?scope=review').expect(200)).body.items.length, 0);
+    await omar.get(`/api/time/timesheets/${sent.timesheet.id}`).expect(403);
+    const detail = (await am.get(`/api/time/timesheets/${sent.timesheet.id}`).expect(200)).body;
+    assert.equal(detail.canDecide, true);
+    assert.equal(detail.logs.length, 2);
+    await am.get(`/api/time/logs?from=2026-02-02&to=2026-02-08&user=${worker.id}`).expect(200);
+
+    // Rejecting needs a reason, and lets the logs change again.
+    await sara.post(`/api/time/timesheets/${sent.timesheet.id}/review`).send({ decision: 'approved' }).expect(403);
+    await am.post(`/api/time/timesheets/${sent.timesheet.id}/review`).send({ decision: 'rejected' }).expect(400);
+    await am.post(`/api/time/timesheets/${sent.timesheet.id}/review`).send({ decision: 'rejected', note: 'Add Feb 4' }).expect(200);
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-02-04', rows: [row] })
+      .expect(201);
+    const again = (await sara.post('/api/time/timesheets').send({ from: '2026-02-02', to: '2026-02-08' }).expect(201)).body.timesheet;
+    assert.equal(again.minutes, 1380);
+    // Withdrawn, then sent and approved: locked for good.
+    await sara.post(`/api/time/timesheets/${again.id}/withdraw`).expect(204);
+    const last = (await sara.post('/api/time/timesheets').send({ from: '2026-02-02', to: '2026-02-08' }).expect(201)).body.timesheet;
+    const approved = (await am.post(`/api/time/timesheets/${last.id}/review`).send({ decision: 'approved' }).expect(200)).body.timesheet;
+    assert.equal(approved.status, 'approved');
+    assert.equal(approved.reviewedBy.name, 'Sales AM');
+    await am.post(`/api/time/timesheets/${last.id}/review`).send({ decision: 'rejected', note: 'x' }).expect(409);
+    await sara.post(`/api/time/timesheets/${last.id}/withdraw`).expect(409);
+    await sara
+      .post('/api/time/logs')
+      .send({ date: '2026-02-05', rows: [row] })
+      .expect(409);
+    const mine = (await sara.get('/api/time/timesheets').expect(200)).body.items;
+    assert.deepEqual(mine.map((item) => item.status).sort(), ['approved', 'rejected']);
+  });
+
+  it('reports hours by project, job, person and billing, for the people one looks after', async () => {
+    const { worker, other, outsider, am, project, job, billableJob } = await setUp();
+    const sara = await signIn(worker);
+    const omar = await signIn(other);
+    const ira = await signIn(outsider);
+    await sara
+      .post('/api/time/logs')
+      .send({
+        date: '2026-03-02',
+        rows: [
+          { project: project.id, job: job.id, minutes: 120 },
+          { project: project.id, job: billableJob.id, minutes: 60 },
+        ],
+      })
+      .expect(201);
+    await omar
+      .post('/api/time/logs')
+      .send({ date: '2026-03-03', rows: [{ project: project.id, job: job.id, minutes: 30 }] })
+      .expect(201);
+    await ira
+      .post('/api/time/logs')
+      .send({ date: '2026-03-03', rows: [{ project: project.id, job: job.id, minutes: 45 }] })
+      .expect(201);
+    const range = 'from=2026-03-01&to=2026-03-31';
+
+    // The Sales AM sees Sales only, not Finance.
+    const byPerson = (await am.get(`/api/time/reports?${range}&groupBy=person`).expect(200)).body;
+    assert.deepEqual(
+      byPerson.groups.map((group) => [group.label, group.minutes]),
+      [
+        ['Sara Worker', 180],
+        ['Omar Other', 30],
+      ],
+    );
+    assert.deepEqual(byPerson.totals, { minutes: 210, billableMinutes: 60, nonBillableMinutes: 150, logs: 3, people: 2 });
+    const byJob = (await am.get(`/api/time/reports?${range}&groupBy=job`).expect(200)).body;
+    assert.deepEqual(
+      byJob.groups.map((group) => [group.label, group.minutes]),
+      [
+        ['Sourcing Rule', 150],
+        ['Client work', 60],
+      ],
+    );
+    const byBilling = (await am.get(`/api/time/reports?${range}&groupBy=billable`).expect(200)).body;
+    assert.deepEqual(
+      byBilling.groups.map((group) => [group.label, group.minutes]),
+      [
+        ['Non-billable', 150],
+        ['Billable', 60],
+      ],
+    );
+    // Only approved time: none yet.
+    assert.equal((await am.get(`/api/time/reports?${range}&status=approved`).expect(200)).body.totals.minutes, 0);
+    // An employee sees only their own, and cannot ask for someone else.
+    assert.equal((await sara.get(`/api/time/reports?${range}`).expect(200)).body.totals.minutes, 180);
+    await sara.get(`/api/time/reports?${range}&user=${other.id}`).expect(403);
+    await am.get(`/api/time/reports?${range}&user=${outsider.id}`).expect(403);
+    // And the Excel export.
+    const file = await am
+      .get(`/api/time/reports.xlsx?${range}&groupBy=project`)
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    assert.match(file.headers['content-type'], /spreadsheetml/);
+    const { default: ExcelJS } = await import('exceljs');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(file.body);
+    assert.deepEqual(book.getWorksheet('Summary').getRow(2).values.slice(1, 4), ['Contify (Internal)', '', 3.5]);
+    assert.equal(book.getWorksheet('Time logs').rowCount, 4);
+  });
+});
