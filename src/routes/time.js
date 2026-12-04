@@ -491,7 +491,7 @@ router.post('/timesheets', validate({ body: range }), async (req, res) => {
     kind: 'request',
     title: `${req.user.name} sent a timesheet for approval`,
     body: `${hours(sheet.minutes)}, ${range2(sheet.toJSON())}`,
-    link: '/time?tab=approvals',
+    link: '/time/approvals',
   });
   broadcastChange();
   res.status(201).json({ timesheet: sheet.toJSON(), reviewers: reviewers.map((person) => ({ id: person.id, name: person.name })) });
@@ -596,7 +596,7 @@ router.post(
       kind: 'decision',
       title: `${req.user.name} ${sheet.status} your timesheet`,
       body: `${hours(sheet.minutes)}, ${range2(json)}${sheet.note ? ` - ${sheet.note}` : ''}`,
-      link: '/time?tab=timesheets',
+      link: '/time/timesheets',
     });
     broadcastChange();
     res.json({ timesheet: { ...json, reviewedBy: { id: id(req.user), name: req.user.name } } });
