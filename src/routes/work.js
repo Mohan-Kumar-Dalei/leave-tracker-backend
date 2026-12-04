@@ -11,21 +11,21 @@ import WorkDayNote from '../models/WorkDayNote.js';
 import WorkEntry from '../models/WorkEntry.js';
 import WorkType, { workTypeNamed, workTypes } from '../models/WorkType.js';
 import { broadcastChange } from '../services/notify.js';
-import { CASE_INSENSITIVE, memberFilter } from '../services/departments.js';
-import { departmentOf, peopleIn, rankOf, scopeOf, setsWorkVisibility } from '../services/scope.js';
+import { CASE_INSENSITIVE } from '../services/departments.js';
+import { departmentOf, rankOf, workTrackerFor } from '../services/scope.js';
 import { csvFor, departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
-import { workTrackerAllowed } from '../services/workTrackerDepartments.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
 import { day, idParams, objectId } from '../utils/schemas.js';
 
 const router = Router();
 
-// The work tracker is only for departments that turned it on.
+// The work tracker is only for the departments that use it, and only for
+// their own people and assistant managers.
 router.use(async (req, _res, next) => {
   try {
-    if (!(await departmentsFor(req.user)).length) {
-      return next(forbidden('The work tracker is not on for your department, or no department has made its work public.'));
+    if (!(await workTrackerFor(req.user))) {
+      return next(forbidden('The work tracker is not on for your department.'));
     }
     return next();
   } catch (error) {
@@ -117,9 +117,10 @@ const sheetQuery = z.object({ month: monthParam.optional(), department: z.string
 
 async function pickDepartment(user, asked) {
   const allowed = await departmentsFor(user);
+  if (!allowed.length) throw forbidden("A department's work is seen only inside that department.");
   if (!asked) return allowed.find((name) => name.toLowerCase() === departmentOf(user).toLowerCase()) ?? allowed[0];
   const match = allowed.find((name) => name.toLowerCase() === asked.toLowerCase());
-  if (!match) throw forbidden('You can only open the sheet of a department you are in or run.');
+  if (!match) throw forbidden("A department's work is seen only inside that department.");
   return match;
 }
 
@@ -129,60 +130,22 @@ async function loadSheet(req) {
   const month = req.valid.query.month ?? thisMonth();
   const department = await pickDepartment(req.user, req.valid.query.department);
   const sheet = await sheetFor(req.user, { department, month });
-  return { ...sheet, departments: await departmentsFor(req.user), visibility: await visibilityOf(req.user, department) };
+  return { ...sheet, departments: await departmentsFor(req.user) };
 }
 
-// Whether a department's work is public, and whether the viewer may change it.
-async function visibilityOf(user, name) {
-  const department = await Department.findOne({ name }).collation(CASE_INSENSITIVE).select('name admins workPublic');
-  return { public: Boolean(department?.workPublic), canChange: Boolean(department) && (await setsWorkVisibility(user, department)) };
-}
-
-// Makes a department's work public (its managers and HR see it too) or
-// private (only its own people). Its assistant manager only.
-router.patch(
-  '/visibility',
-  validate({ body: z.strictObject({ department: z.string().trim().max(60).optional(), public: z.boolean() }) }),
-  async (req, res) => {
-    const name = await pickDepartment(req.user, req.valid.body.department);
-    const department = await Department.findOne({ name }).collation(CASE_INSENSITIVE);
-    if (!department || !(await setsWorkVisibility(req.user, department))) {
-      throw forbidden('Only the assistant manager can make the work public or private.');
-    }
-    department.workPublic = req.valid.body.public;
-    await department.save();
-    broadcastChange();
-    res.json({ visibility: { public: department.workPublic, canChange: true } });
-  },
-);
-
-// Every department the viewer looks after, for a manager over several: how
-// many people each has and, where the work tracker is on, the month's target
-// and what is done so far (days gone by, and today once filled in), as the
-// sheet counts them.
+// Every department whose work the viewer may open (an assistant manager
+// over several): how many people each has, the month's target and what is
+// done so far (days gone by, and today once filled in), as the sheet counts.
 router.get('/departments', validate({ query: z.object({ month: monthParam.optional() }) }), async (req, res) => {
   const month = req.valid.query.month ?? thisMonth();
   const today = todayString(env.TIMEZONE);
-  const scope = await scopeOf(req.user);
-  // A department's work shows only where the viewer may open it.
-  const open = new Set((await departmentsFor(req.user)).map((name) => name.toLowerCase()));
-  // Only departments that may use the work tracker are listed.
-  const departments = (
-    await Department.find(scope ? { name: { $in: scope } } : {})
-      .collation(CASE_INSENSITIVE)
-      .sort({ name: 1 })
-      .select('name workTracker')
-  ).filter((department) => workTrackerAllowed(department.name));
+  const names = await departmentsFor(req.user);
+  const departments = await Department.find({ name: { $in: names } })
+    .collation(CASE_INSENSITIVE)
+    .sort({ name: 1 })
+    .select('name');
   const items = [];
   for (const department of departments) {
-    if (!department.workTracker) {
-      const people = await User.countDocuments({ ...memberFilter, isActive: true, ...peopleIn([department.name]) }).collation(
-        CASE_INSENSITIVE,
-      );
-      items.push({ id: department.id, name: department.name, on: false, people, target: null, achieved: null });
-      continue;
-    }
-    if (!open.has(department.name.toLowerCase())) continue;
     const sheet = await sheetFor(req.user, { department: department.name, month });
     const counted = sheet.entries.filter((entry) => toDayString(entry.date) <= today);
     items.push({

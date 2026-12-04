@@ -2025,7 +2025,7 @@ describe('work tracker', () => {
     const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
     const home = await makeUser({ name: 'Hema Home', department: 'Ops', workFromHome: true, reportsTo: lead._id });
-    await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id], workTracker: true });
+    await Department.create({ name: 'Ops', manager: manager._id, admins: [assistant._id] });
     return { manager, assistant, lead, worker, home };
   }
 
@@ -2207,7 +2207,7 @@ describe('work tracker: where and what came of it', () => {
     const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
-    await Department.create({ name: 'Ops', manager: manager._id, workTracker: true });
+    await Department.create({ name: 'Ops', manager: manager._id });
     const tara = await signIn(lead);
     const wasim = await signIn(worker);
 
@@ -2304,7 +2304,7 @@ describe('work tracker: where and what came of it', () => {
   it('heads the comment with the kind of work, and exports the sheet as CSV', async () => {
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
-    await Department.create({ name: 'Content Integration', workTracker: true });
+    await Department.create({ name: 'Content Integration' });
     const tara = await signIn(lead);
     const wasim = await signIn(worker);
     const rule = '-'.repeat(28);
@@ -2360,7 +2360,7 @@ describe('work tracker: where and what came of it', () => {
     assert.ok(lines.some((line) => line.startsWith('"Wasim Office","3-Mar","Wasim Office ·')));
   });
 
-  it('shows a manager every department with its people and the month so far', async () => {
+  it('shows an assistant manager their department and the month so far, and a manager nothing', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Head Office', designation: 'Manager' });
     const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
@@ -2369,7 +2369,7 @@ describe('work tracker: where and what came of it', () => {
     await makeUser({ name: 'Sales Two', department: 'Sales' });
     await Department.create([
       { name: 'Head Office', manager: manager._id },
-      { name: 'Content Integration', admins: [am._id], workTracker: true },
+      { name: 'Content Integration', admins: [am._id] },
       { name: 'Sales' },
     ]);
     const tara = await signIn(lead);
@@ -2380,22 +2380,16 @@ describe('work tracker: where and what came of it', () => {
     const wasim = await signIn(worker);
     await wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing', achieved: 40 }).expect(200);
 
-    // Private (the default): the manager sees none of its work.
+    // A department's work stays in it: the manager sees none of it.
     const boss = await signIn(manager);
     await boss.get('/api/work/departments?month=2026-03').expect(403);
-    // Its assistant manager makes it public; now the manager sees it.
+    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, false);
+    // Its assistant manager sees the department they run, with the month so far.
     const assistant = await signIn(am);
-    await assistant.patch('/api/work/visibility').send({ public: true }).expect(200);
-    const { items } = (await boss.get('/api/work/departments?month=2026-03').expect(200)).body;
+    const { items } = (await assistant.get('/api/work/departments?month=2026-03').expect(200)).body;
     assert.deepEqual(
       items.map((item) => [item.name, item.on, item.people, item.target, item.achieved]),
       [['Content Integration', true, 3, 100, 40]],
-    );
-    // An assistant manager sees only the department they run.
-    const mine = (await assistant.get('/api/work/departments?month=2026-03').expect(200)).body.items;
-    assert.deepEqual(
-      mine.map((item) => item.name),
-      ['Content Integration'],
     );
   });
 });
@@ -2408,7 +2402,7 @@ describe('work tracker: removing set work', () => {
     const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
-    await Department.create({ name: 'Ops', manager: manager._id, workTracker: true });
+    await Department.create({ name: 'Ops', manager: manager._id });
     const tara = await signIn(lead);
     const wasim = await signIn(worker);
     await tara
@@ -2431,7 +2425,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await Promise.all([Department.deleteMany({}), WorkEntry.deleteMany({}), WorkType.deleteMany({})]);
   });
 
-  it('is only for departments whose assistant manager turned it on', async () => {
+  it('is always on for the departments set for it, for their own people only', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Ops Manager', department: 'Ops', designation: 'Manager' });
     const assistant = await makeUser({ role: 'admin', name: 'Ops AM', department: 'Ops', designation: 'Assistant Manager' });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Ops' });
@@ -2440,21 +2434,20 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await Department.create({ name: 'Sales' });
     const wasim = await signIn(worker);
     const am = await signIn(assistant);
-    await wasim.get('/api/work/sheet').expect(403);
-    assert.equal((await wasim.get('/api/auth/me').expect(200)).body.user.workTracker, false);
-    // An employee cannot turn it on; the AM can.
-    await wasim.patch(`/api/departments/${ops.id}/work-tracker`).send({ on: true }).expect(403);
-    await am.patch(`/api/departments/${ops.id}/work-tracker`).send({ on: true }).expect(200);
+    // On without anyone turning it on, for its people and its AM.
     assert.equal((await wasim.get('/api/auth/me').expect(200)).body.user.workTracker, true);
     await wasim.get('/api/work/sheet').expect(200);
-    // Another department still does not see it, and cannot turn it on:
-    // the work tracker is only for the departments set for it.
+    await am.get('/api/work/sheet').expect(200);
+    // There is no switch any more.
+    await am.patch(`/api/departments/${ops.id}/work-tracker`).send({ on: false }).expect(404);
+    // Its manager does not see the work, nor does another department, which
+    // has no work tracker at all.
+    const boss = await signIn(manager);
+    await boss.get('/api/work/sheet').expect(403);
+    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, false);
     const sales = await signIn(other);
     await sales.get('/api/work/sheet').expect(403);
-    const salesDepartment = await Department.findOne({ name: 'Sales' });
-    const boss = await signIn(manager);
-    const refused = await boss.patch(`/api/departments/${salesDepartment.id}/work-tracker`).send({ on: true }).expect(400);
-    assert.match(refused.body.message, /only for Content Integration/);
+    assert.equal((await sales.get('/api/auth/me').expect(200)).body.user.workTracker, false);
   });
 
   it('gives a kind of work with several pieces, each with its target, and adds up counts', async () => {
@@ -2462,7 +2455,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const assistant = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration', workFromHome: true });
-    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [assistant._id], workTracker: true });
+    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [assistant._id] });
     const tara = await signIn(lead);
     const am = await signIn(assistant);
     const wasim = await signIn(worker);
@@ -2662,7 +2655,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
     const admin = await makeUser({ role: 'admin', name: 'CI Admin', department: 'Content Integration' });
-    await Department.create({ name: 'Content Integration', workTracker: true });
+    await Department.create({ name: 'Content Integration' });
     const tara = await signIn(lead);
     const wasim = await signIn(worker);
     const boss = await signIn(admin);
@@ -2712,7 +2705,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
     const admin = await makeUser({ role: 'admin', name: 'CI Admin', department: 'Content Integration' });
-    await Department.create({ name: 'Content Integration', workTracker: true });
+    await Department.create({ name: 'Content Integration' });
     const wasim = await signIn(worker);
     const boss = await signIn(admin);
     const approve = async (body) => {
@@ -2736,7 +2729,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const { default: WorkEntry } = await import('../src/models/WorkEntry.js');
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
-    await Department.create({ name: 'Content Integration', workTracker: true });
+    await Department.create({ name: 'Content Integration' });
     const tara = await signIn(lead);
     // A target set before the day was made a holiday (Tue 4 Mar 2031).
     await tara
@@ -2787,7 +2780,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const second = await makeUser({ name: 'Pritik Nayak', department: 'Content Integration', employeeId: 'T-0002' });
     const third = await makeUser({ name: 'Mohan Dalei', department: 'Content Integration', employeeId: 'T-0003' });
     const stranger = await makeUser({ name: 'Ops Person', department: 'Ops' });
-    await Department.create({ name: 'Content Integration', admins: [am._id], workTracker: true });
+    await Department.create({ name: 'Content Integration', admins: [am._id] });
     const boss = await signIn(am);
     const tara = await signIn(lead);
     const wasim = await signIn(first);
@@ -2840,10 +2833,12 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     const opsLead = await makeUser({ name: 'Ops Lead', department: 'Ops', teamLead: true });
     const opsWorker = await makeUser({ name: 'Ops Worker', department: 'Ops' });
     const ciWorker = await makeUser({ name: 'CI Worker', department: 'Content Integration' });
-    // Both made their work public, so the manager sees it.
-    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [ciAm._id], workTracker: true, workPublic: true });
-    await Department.create({ name: 'Ops', manager: manager._id, admins: [opsAm._id], workTracker: true, workPublic: true });
+    // An assistant manager who helps run both departments.
+    const bothAm = await makeUser({ role: 'admin', name: 'Both AM', department: 'Content Integration', designation: 'Assistant Manager' });
+    await Department.create({ name: 'Content Integration', manager: manager._id, admins: [ciAm._id, bothAm._id] });
+    await Department.create({ name: 'Ops', manager: manager._id, admins: [opsAm._id, bothAm._id] });
     const boss = await signIn(manager);
+    const both = await signIn(bothAm);
     const ci = await signIn(ciAm);
     const ops = await signIn(opsAm);
     const lead = await signIn(opsLead);
@@ -2861,17 +2856,20 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     await ops.get('/api/work/types?department=Content Integration').expect(403);
     const ciSourcing = (await ci.get('/api/work/types').expect(200)).body.items.find((type) => type.name === 'Sourcing');
     await ops.delete(`/api/work/types/${ciSourcing.id}`).expect(403);
-    // The manager sees every department's, one at a time, and their sheets.
-    assert.deepEqual(names((await boss.get('/api/work/types?department=Ops').expect(200)).body), ['Snapshot', 'Sourcing']);
-    assert.equal(names((await boss.get('/api/work/types?department=Content Integration').expect(200)).body).length, 3);
-    const sheet = (await boss.get('/api/work/sheet?department=Ops').expect(200)).body;
+    // The manager sees neither department's work.
+    await boss.get('/api/work/types?department=Ops').expect(403);
+    await boss.get('/api/work/sheet?department=Ops').expect(403);
+    // Someone running both sees each, one at a time, and their sheets.
+    assert.deepEqual(names((await both.get('/api/work/types?department=Ops').expect(200)).body), ['Snapshot', 'Sourcing']);
+    assert.equal(names((await both.get('/api/work/types?department=Content Integration').expect(200)).body).length, 3);
+    const sheet = (await both.get('/api/work/sheet?department=Ops').expect(200)).body;
     assert.equal(sheet.department, 'Ops');
     assert.deepEqual(
       sheet.types.map((type) => type.name),
       ['Snapshot', 'Sourcing'],
     );
     assert.ok(sheet.departments.includes('Content Integration') && sheet.departments.includes('Ops'));
-    await boss.get('/api/work/sheet.xlsx?department=Ops').expect(200);
+    await both.get('/api/work/sheet.xlsx?department=Ops').expect(200);
 
     // Work is given only in a kind the person's department has.
     const day = { users: [opsWorker.id], from: '2026-03-03', to: '2026-03-03', lines: [{ target: 5 }] };
@@ -2884,7 +2882,7 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
       .send({ ...day, category: 'Broken RSS' })
       .expect(400);
     // And one department at a time.
-    await boss
+    await both
       .post('/api/work/targets')
       .send({ ...day, users: [opsWorker.id, ciWorker.id], category: 'Sourcing' })
       .expect(400);
@@ -3424,48 +3422,36 @@ describe('attendance', () => {
   });
 });
 
-describe('work tracker: public or private', () => {
+describe('work tracker: the work stays in its department', () => {
   beforeEach(async () => {
     await Department.init();
     await Department.deleteMany({});
   });
 
-  it('lets only the assistant manager open the work to the managers', async () => {
+  it('shows the work to its own people and assistant manager, and to nobody above or outside', async () => {
     const manager = await makeUser({ role: 'admin', name: 'Big Manager', department: 'Content Integration', designation: 'Manager' });
     const am = await makeUser({ role: 'admin', name: 'CI AM', department: 'Content Integration', designation: 'Assistant Manager' });
     const lead = await makeUser({ name: 'Tara Lead', department: 'Content Integration', teamLead: true });
     const worker = await makeUser({ name: 'Wasim Office', department: 'Content Integration' });
     const outsider = await makeUser({ name: 'Sales One', department: 'Sales' });
     await Department.create([
-      { name: 'Content Integration', manager: manager._id, admins: [am._id], workTracker: true },
+      { name: 'Content Integration', manager: manager._id, admins: [am._id] },
       { name: 'Sales', manager: manager._id },
     ]);
     const [boss, assistant, tara, wasim, sales] = await Promise.all([manager, am, lead, worker, outsider].map(signIn));
 
-    // Private: its own people and its assistant manager see the work; the
-    // manager and HR do not, nor anyone of another department.
-    const sheet = (await assistant.get('/api/work/sheet').expect(200)).body;
-    assert.deepEqual(sheet.visibility, { public: false, canChange: true });
-    assert.deepEqual((await tara.get('/api/work/sheet').expect(200)).body.visibility, { public: false, canChange: false });
-    await wasim.get('/api/work/sheet').expect(200);
+    for (const insider of [assistant, tara, wasim]) {
+      const sheet = (await insider.get('/api/work/sheet').expect(200)).body;
+      assert.equal(sheet.department, 'Content Integration');
+      assert.equal(sheet.visibility, undefined);
+    }
+    // Not the manager (even of this department), nor another department.
     await boss.get('/api/work/sheet?department=Content Integration').expect(403);
+    await boss.get('/api/work/sheet.xlsx?department=Content Integration').expect(403);
     await sales.get('/api/work/sheet?department=Content Integration').expect(403);
     assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, false);
-
-    // Only the assistant manager may change it.
-    await tara.patch('/api/work/visibility').send({ public: true }).expect(403);
-    await wasim.patch('/api/work/visibility').send({ public: true }).expect(403);
-    await boss.patch('/api/work/visibility').send({ public: true, department: 'Content Integration' }).expect(403);
-    await assistant.patch('/api/work/visibility').send({ public: true }).expect(200);
-
-    // Public: the manager and HR see it; another department still does not.
-    const open = (await boss.get('/api/work/sheet?department=Content Integration').expect(200)).body;
-    assert.deepEqual(open.visibility, { public: true, canChange: false });
-    await sales.get('/api/work/sheet?department=Content Integration').expect(403);
-    assert.equal((await boss.get('/api/auth/me').expect(200)).body.user.workTracker, true);
-
-    // Private again: closed to them once more.
-    await assistant.patch('/api/work/visibility').send({ public: false }).expect(200);
+    // And nobody can open it to them: there is no public switch.
+    await assistant.patch('/api/work/visibility').send({ public: true }).expect(404);
     await boss.get('/api/work/sheet?department=Content Integration').expect(403);
   });
 });

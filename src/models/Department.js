@@ -17,14 +17,6 @@ const departmentSchema = new mongoose.Schema(
     manager: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     admins: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     joinCode: { type: String, select: false },
-    // The work tracker is turned on per department, by its assistant manager
-    // (or manager); only then do its people see it.
-    workTracker: { type: Boolean, default: false },
-    // Whether the department's work is open to those above it. Private (the
-    // default), only its own people and its assistant managers see the work;
-    // public, the managers and HR (the owner) see it too. Only an assistant
-    // manager changes it. People of other departments never see it.
-    workPublic: { type: Boolean, default: false },
   },
   { timestamps: true },
 );
