@@ -303,6 +303,48 @@ router.get('/team', validate({ query: z.object({ date: day.optional() }) }), asy
   });
 });
 
+// The month for the team calendar's Attendance tab: each person and each day
+// (present, absent, half day, leave, holiday, weekly off), optionally one
+// department of the viewer's.
+router.get(
+  '/team-month',
+  validate({ query: z.object({ month: monthParam.optional(), department: z.string().trim().max(60).optional() }) }),
+  async (req, res) => {
+    const month = req.valid.query.month ?? officeToday().slice(0, 7);
+    const wanted = req.valid.query.department?.toLowerCase();
+    const people = (await teamOf(req.user)).filter((person) => !wanted || departmentOf(person).toLowerCase() === wanted);
+    const [year, number] = month.split('-').map(Number);
+    const { start, end } = monthRange(year, number - 1);
+    const all = await attendanceFor(people, toDayString(start), toDayString(end));
+    const today = officeToday();
+    res.json({
+      month,
+      today,
+      shift: shift(),
+      departments: [...new Set((await teamOf(req.user)).map((person) => departmentOf(person)))].sort(),
+      people: people.map((person) => {
+        const days = all.get(person.id);
+        return {
+          ...personJson(person),
+          summary: summaryOf(days.filter((item) => item.date <= today)),
+          days: days.map((item) => ({
+            date: item.date,
+            weekday: item.weekday,
+            status: item.status,
+            leave: item.leave,
+            holiday: item.holiday,
+            firstIn: item.firstIn,
+            lastOut: item.open ? null : item.lastOut,
+            minutes: item.minutes,
+            missingCheckout: Boolean(item.missingCheckout),
+            regularized: item.regularized,
+          })),
+        };
+      }),
+    });
+  },
+);
+
 const CODES = {
   present: ['P', 'FFC6EFCE'],
   'half-day': ['HD', 'FFFFEB9C'],
