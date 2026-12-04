@@ -74,7 +74,12 @@ const dayCommentText = (entries) =>
   entries
     .flatMap((entry) => {
       const done = entry.achieved ?? entry.breakdown.reduce((sum, line) => sum + line.count, 0);
-      return [`${headingOf(entry)}:- ${done}`, ...entry.breakdown.map((line) => `${line.label} :- ${line.count}`)];
+      return [
+        `${headingOf(entry)}:- ${done}`,
+        ...entry.breakdown.map((line) => `${line.label} :- ${line.count}`),
+        // Custom comments, comma separated, as the person wrote them.
+        ...(entry.notes?.length ? [`Comment :- ${entry.notes.join(', ')}`] : []),
+      ];
     })
     .map((line) => `${line}\n${RULE}`)
     .join('\n');
@@ -82,7 +87,10 @@ const dayCommentText = (entries) =>
 // Writes, rewrites or removes the comment made from a person's counts on a
 // day, from all their work that day that has counts.
 async function writeDayComment(user, date, author) {
-  const entries = await WorkEntry.find({ user, date, 'breakdown.0': { $exists: true } }).sort({ createdAt: 1, _id: 1 });
+  const entries = await WorkEntry.find({ user, date, $or: [{ 'breakdown.0': { $exists: true } }, { 'notes.0': { $exists: true } }] }).sort({
+    createdAt: 1,
+    _id: 1,
+  });
   // The older kind, one comment for each piece of work, gives way to this one.
   await WorkComment.deleteMany({ user, date, entry: { $ne: null } });
   const existing = await WorkComment.findOne({ user, date, fromCounts: true });
@@ -315,10 +323,13 @@ router.put(
       breakdown: breakdown.optional(),
       // Counts to add to what came of it so far (each save adds more).
       addBreakdown: breakdown.optional(),
+      // Custom comments to add (the box splits them at commas), or one to take out.
+      addNotes: z.array(z.string().trim().min(1).max(60, 'Keep each comment under 60 characters')).max(20).optional(),
+      removeNote: z.string().trim().min(1).max(60).optional(),
     }),
   }),
   async (req, res) => {
-    const { user, date, task: work, target, achieved, overtime, addBreakdown: more } = req.valid.body;
+    const { user, date, task: work, target, achieved, overtime, addBreakdown: more, addNotes, removeNote } = req.valid.body;
     let counts = req.valid.body.breakdown;
     const { sourceName: where, sourceUrl: link } = req.valid.body;
     if (isSunday(date)) throw badRequest('Sunday is off: there is no target to set or fill.');
@@ -326,7 +337,8 @@ router.put(
     if (holiday) throw badRequest(`${holiday.name} is a holiday, the office is closed: there is no target to set or fill.`);
     const person = await rightsOver(req.user, user, parseDay(date));
     const settingTarget = target !== undefined;
-    const filling = achieved !== undefined || overtime !== undefined || counts !== undefined || more !== undefined;
+    const noting = addNotes !== undefined || removeNote !== undefined;
+    const filling = achieved !== undefined || overtime !== undefined || counts !== undefined || more !== undefined || noting;
     if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
     if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
 
@@ -367,11 +379,18 @@ router.put(
     if (achieved !== undefined) entry.achieved = achieved;
     if (overtime !== undefined) entry.overtime = overtime;
     if (counts !== undefined) entry.breakdown = counts.filter((line) => line.count > 0 || line.label);
+    // Custom comments join what is there once each, whatever the case.
+    if (noting) {
+      const kept = (entry.notes ?? []).filter((note) => note.toLowerCase() !== removeNote?.toLowerCase());
+      for (const note of addNotes ?? []) if (!kept.some((was) => was.toLowerCase() === note.toLowerCase())) kept.push(note);
+      if (kept.length > 30) throw badRequest('Keep it to 30 comments for one piece of work.');
+      entry.notes = kept;
+    }
     if (filling) entry.filledBy = req.user._id;
     await entry.save();
 
     // The day's counts become (or rewrite) the comment on the day.
-    if (counts !== undefined || achieved !== undefined) await writeDayComment(user, parseDay(date), req.user._id);
+    if (counts !== undefined || achieved !== undefined || noting) await writeDayComment(user, parseDay(date), req.user._id);
     res.json({ entry });
     broadcastChange();
   },

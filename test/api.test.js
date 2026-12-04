@@ -2534,6 +2534,24 @@ describe('work tracker: work types, pieces of work, and who sees it', () => {
     ]);
     assert.equal(piece.sourceUrl, 'https://docs.google.com/spreadsheets/d/errors');
     assert.equal(sheet.entries.find((entry) => entry.task === 'New Integration Request').sourceUrl, '');
+    // Custom comments beside the counts: added once each, removable, and
+    // written comma separated into the day's comment.
+    const noteOn = (body) =>
+      wasim.put('/api/work/entries').send({ user: worker.id, date: '2026-03-03', task: 'Sourcing Error Report', ...body });
+    await noteOn({ addNotes: ['Site down', 'Feed moved'] }).expect(200);
+    await noteOn({ addNotes: ['site down', 'Login needed'] }).expect(200);
+    await noteOn({ addNotes: ['x'.repeat(61)] }).expect(400);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    assert.deepEqual(sheet.entries.find((entry) => entry.task === 'Sourcing Error Report').notes, [
+      'Site down',
+      'Feed moved',
+      'Login needed',
+    ]);
+    const dayComment = sheet.comments.find((comment) => comment.text.includes('Comment :-'));
+    assert.match(dayComment.text, /Comment :- Site down, Feed moved, Login needed/);
+    await noteOn({ removeNote: 'feed moved' }).expect(200);
+    sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    assert.deepEqual(sheet.entries.find((entry) => entry.task === 'Sourcing Error Report').notes, ['Site down', 'Login needed']);
   });
 
   it('shows a full day of leave as 0, with a Leave comment', async () => {
