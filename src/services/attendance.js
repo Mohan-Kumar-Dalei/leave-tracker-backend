@@ -11,8 +11,9 @@ import { isWeekend } from './leaveDays.js';
 //   - a check-in up to the grace minutes after the shift starts counts from
 //     the start, and a check-out up to the grace minutes before it ends
 //     counts to the end (10:07 to 17:55 is a full 10:00 to 18:00);
-//   - a full day's hours make it Present, a half day's make it a Half day,
-//     less is Absent; with half a day of leave, half a day's hours do;
+//   - a full day's hours (8, on the 10:00 to 18:00 shift) make it Present;
+//     checked in and out with fewer hours makes it a Half day; with half a
+//     day of leave, half a day's hours make it Present (fewer, Absent);
 //   - a day gone by whose last check-out is missing is Absent until a
 //     regularization puts it right (an approved one makes the day Present);
 //   - weekly offs, public holidays and full days of leave are what they are.
@@ -110,13 +111,15 @@ export function statusOf({ date, weekend, holiday, leave, record, today, start }
   if (date === today) {
     if (!record?.sessions?.length) return { ...base, status: 'not-yet' };
     if (worked.open) return { ...base, status: 'checked-in' };
-    return { ...base, status: worked.minutes >= needed ? 'present' : 'checked-out' };
+    // Checked out short of the hours: a half day (until they check in again).
+    return { ...base, status: worked.minutes >= needed ? 'present' : leave ? 'checked-out' : 'half-day' };
   }
   if (worked.open) return { ...base, status: 'absent', missingCheckout: true };
   // A regularization the approver accepted makes the day Present.
   if (record?.regularized) return { ...base, status: 'present' };
   if (worked.minutes >= needed) return { ...base, status: 'present' };
-  if (!leave && worked.minutes >= env.HALF_DAY_MINUTES) return { ...base, status: 'half-day' };
+  // Checked in and out, but short of a full day's hours.
+  if (!leave && worked.minutes > 0) return { ...base, status: 'half-day' };
   return { ...base, status: 'absent' };
 }
 

@@ -66,6 +66,32 @@ router.get('/status', async (req, res) => {
   res.json(await todayState(req.user));
 });
 
+// Who is in right now, as Zoho People shows it beside each colleague on Home:
+// In (checked in), Out (checked out), Yet to check in, or on leave. Only the
+// word, never the times, so it is open to everyone.
+const PRESENCE = {
+  'checked-in': 'in',
+  'checked-out': 'out',
+  present: 'out',
+  'half-day': 'out',
+  'not-yet': 'not-yet',
+  absent: 'not-yet',
+  none: 'not-yet',
+  leave: 'leave',
+};
+
+router.get('/presence', async (req, res) => {
+  const today = officeToday();
+  const people = await User.find({ ...notHidden, isActive: true, role: { $ne: 'owner' } }).select('_id joinedOn');
+  const days = await attendanceFor(people, today, today);
+  const presence = {};
+  for (const person of people) {
+    const word = PRESENCE[days.get(person.id)?.[0]?.status];
+    if (word) presence[person.id] = word;
+  }
+  res.json({ today, presence });
+});
+
 // Checks in for today (again after a check-out, as Zoho allows: the day still
 // runs from the first check-in to the last check-out).
 router.post('/check-in', async (req, res) => {

@@ -111,7 +111,7 @@ Read the way Zoho People does it, in strict mode with "first check-in and last c
 
 - The day's hours run from the first check-in to the last check-out. People can check in and out several times.
 - With the shift 10:00 to 18:00 and 10 grace minutes, 10:07 to 17:55 counts as a full day.
-- 8 hours make **Present**, 4 hours a **Half day**, less is **Absent**. With half a day of leave, 4 hours make Present.
+- Everyone's shift is 10:00 to 18:00. 8 hours make **Present**; checked in and out with fewer hours is a **Half day**; no check-in (or no check-out) is **Absent**. With half a day of leave, 4 hours make Present.
 - A day gone by whose last check-out is missing is **Absent** until it is regularized.
 - **Regularization:** up to 3 requests a month (waiting and approved ones count; withdrawn and rejected ones give the turn back), for days in the last 30 days, never today. Approved, the day takes the asked times and counts as Present.
 - Days before attendance started (`ATTENDANCE_START`, or the first check-in) and before someone joined are never shown as Absent.

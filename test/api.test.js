@@ -3258,17 +3258,24 @@ describe('attendance', () => {
   }
 
   it('checks in and out, more than once a day', async () => {
-    const { worker } = await crew();
+    const { worker, other } = await crew();
     const sara = await signIn(worker);
     assert.equal((await sara.get('/api/attendance/status').expect(200)).body.status, 'not-yet');
     const first = (await sara.post('/api/attendance/check-in').expect(201)).body;
+    // Colleagues see who is In, Out or yet to check in, without times.
+    const omar = await signIn(other);
+    const seen = (await omar.get('/api/attendance/presence').expect(200)).body.presence;
+    assert.equal(seen[worker.id], 'in');
+    assert.equal(seen[other.id], 'not-yet');
     assert.equal(first.checkedIn, true);
     assert.equal(first.status, 'checked-in');
     await sara.post('/api/attendance/check-in').expect(409);
     const out = (await sara.post('/api/attendance/check-out').expect(200)).body;
     assert.equal(out.checkedIn, false);
-    assert.equal(out.status, 'checked-out');
+    // Checked out short of 8 hours: a half day, until they check in again.
+    assert.equal(out.status, 'half-day');
     await sara.post('/api/attendance/check-out').expect(409);
+    assert.equal((await omar.get('/api/attendance/presence').expect(200)).body.presence[worker.id], 'out');
     await sara.post('/api/attendance/check-in').expect(201);
     const state = (await sara.get('/api/attendance/status').expect(200)).body;
     assert.equal(state.record.sessions.length, 2);
@@ -3292,7 +3299,8 @@ describe('attendance', () => {
     const open = await dayOf(sara, missing);
     assert.deepEqual([open.status, open.missingCheckout], ['absent', true]);
     assert.equal((await dayOf(sara, none)).status, 'absent');
-    assert.equal((await dayOf(sara, short)).status, 'absent');
+    // Checked in and out, however short of 8 hours, is a half day.
+    assert.equal((await dayOf(sara, short)).status, 'half-day');
     assert.equal((await dayOf(sara, sunday())).status, 'weekend');
     // Half a day of leave needs only half a day's hours.
     await Leave.create({
