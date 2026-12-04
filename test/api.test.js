@@ -3060,3 +3060,191 @@ describe('time tracker', () => {
     assert.equal(book.getWorksheet('Time logs').rowCount, 4);
   });
 });
+
+describe('attendance', () => {
+  let AttendanceDay;
+  let atClock;
+  beforeEach(async () => {
+    ({ default: AttendanceDay } = await import('../src/models/AttendanceDay.js'));
+    ({ atClock } = await import('../src/services/attendance.js'));
+    const { default: Regularization } = await import('../src/models/Regularization.js');
+    await Department.init();
+    await AttendanceDay.init();
+    await Promise.all([Department.deleteMany({}), AttendanceDay.deleteMany({}), Regularization.deleteMany({})]);
+  });
+
+  const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  const back = (days) => new Date(Date.parse(`${today()}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10);
+  // `count` working days gone by (not Sundays), at least 2 days back, all in
+  // one month and within the last 25 days.
+  function pastDays(count) {
+    const byMonth = {};
+    for (let ago = 2; ago <= 25; ago += 1) {
+      const date = back(ago);
+      if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) continue;
+      (byMonth[date.slice(0, 7)] ??= []).push(date);
+    }
+    return Object.values(byMonth)
+      .find((list) => list.length >= count)
+      .slice(0, count)
+      .sort();
+  }
+  const sunday = () => {
+    for (let ago = 1; ; ago += 1) if (new Date(`${back(ago)}T00:00:00Z`).getUTCDay() === 0) return back(ago);
+  };
+  const record = (user, date, sessions) =>
+    AttendanceDay.create({
+      user: user._id,
+      date: parseDay(date),
+      sessions: sessions.map(([from, to]) => ({ in: atClock(date, from), out: to ? atClock(date, to) : null })),
+    });
+  const dayOf = async (agent, date, user) =>
+    (await agent.get(`/api/attendance/month?month=${date.slice(0, 7)}${user ? `&user=${user.id}` : ''}`).expect(200)).body.days.find(
+      (item) => item.date === date,
+    );
+
+  async function crew() {
+    const manager = await makeUser({ role: 'admin', name: 'Sales Manager', department: 'Sales', designation: 'Manager' });
+    const assistant = await makeUser({ role: 'admin', name: 'Sales AM', department: 'Sales', designation: 'Assistant Manager' });
+    const worker = await makeUser({ name: 'Sara Worker', department: 'Sales' });
+    const other = await makeUser({ name: 'Omar Other', department: 'Sales' });
+    await Department.create({ name: 'Sales', manager: manager._id, admins: [assistant._id] });
+    return { manager, assistant, worker, other };
+  }
+
+  it('checks in and out, more than once a day', async () => {
+    const { worker } = await crew();
+    const sara = await signIn(worker);
+    assert.equal((await sara.get('/api/attendance/status').expect(200)).body.status, 'not-yet');
+    const first = (await sara.post('/api/attendance/check-in').expect(201)).body;
+    assert.equal(first.checkedIn, true);
+    assert.equal(first.status, 'checked-in');
+    await sara.post('/api/attendance/check-in').expect(409);
+    const out = (await sara.post('/api/attendance/check-out').expect(200)).body;
+    assert.equal(out.checkedIn, false);
+    assert.equal(out.status, 'checked-out');
+    await sara.post('/api/attendance/check-out').expect(409);
+    await sara.post('/api/attendance/check-in').expect(201);
+    const state = (await sara.get('/api/attendance/status').expect(200)).body;
+    assert.equal(state.record.sessions.length, 2);
+  });
+
+  it('reads each day as Zoho does: hours from first in to last out, with grace', async () => {
+    const { worker } = await crew();
+    const sara = await signIn(worker);
+    const [full, half, missing, none, short] = pastDays(5);
+    await record(worker, full, [
+      ['10:07', '13:00'],
+      ['14:00', '17:55'],
+    ]);
+    await record(worker, half, [['10:00', '14:30']]);
+    await record(worker, missing, [['10:00', null]]);
+    await record(worker, short, [['10:00', '11:00']]);
+    const fullDay = await dayOf(sara, full);
+    assert.equal(fullDay.status, 'present');
+    assert.equal(fullDay.minutes, 480);
+    assert.equal((await dayOf(sara, half)).status, 'half-day');
+    const open = await dayOf(sara, missing);
+    assert.deepEqual([open.status, open.missingCheckout], ['absent', true]);
+    assert.equal((await dayOf(sara, none)).status, 'absent');
+    assert.equal((await dayOf(sara, short)).status, 'absent');
+    assert.equal((await dayOf(sara, sunday())).status, 'weekend');
+    // Half a day of leave needs only half a day's hours.
+    await Leave.create({
+      user: worker._id,
+      leaveType: casual._id,
+      from: parseDay(half),
+      to: parseDay(half),
+      session: 'second',
+      days: 0.5,
+      year: Number(half.slice(0, 4)),
+      reason: 'Errand',
+      status: 'approved',
+    });
+    const withLeave = await dayOf(sara, half);
+    assert.deepEqual([withLeave.status, withLeave.leave.part], ['present', 'second']);
+  });
+
+  it('puts a missed check-out right through the AM, three times a month', async () => {
+    const { worker, assistant, other } = await crew();
+    const sara = await signIn(worker);
+    const [one, two, three, four] = pastDays(4);
+    await record(worker, one, [['10:00', null]]);
+    const ask = (date, extra = {}) =>
+      sara
+        .post('/api/attendance/regularizations')
+        .send({ date, checkIn: '10:00', checkOut: '18:00', reason: 'Forgot to check out', ...extra });
+    await ask(one, { checkOut: '09:00' }).expect(400);
+    await ask(sunday()).expect(400);
+    await ask('2999-01-01').expect(400);
+    await ask(back(60)).expect(400);
+    const sent = (await ask(one).expect(201)).body;
+    assert.deepEqual(
+      sent.reviewers.map((person) => person.name),
+      ['Sales AM'],
+    );
+    assert.equal(sent.left, 2);
+    await ask(one).expect(409);
+
+    // A colleague cannot decide it; the AM sees it and approves.
+    const omar = await signIn(other);
+    assert.equal((await omar.get('/api/attendance/regularizations?scope=review').expect(200)).body.items.length, 0);
+    await omar.post(`/api/attendance/regularizations/${sent.regularization.id}/review`).send({ decision: 'approved' }).expect(403);
+    const am = await signIn(assistant);
+    const waiting = (await am.get('/api/attendance/regularizations?scope=review&status=pending').expect(200)).body.items;
+    assert.deepEqual(
+      waiting.map((item) => [item.user.name, item.date]),
+      [['Sara Worker', one]],
+    );
+    await am.post(`/api/attendance/regularizations/${sent.regularization.id}/review`).send({ decision: 'rejected' }).expect(400);
+    await am.post(`/api/attendance/regularizations/${sent.regularization.id}/review`).send({ decision: 'approved' }).expect(200);
+    const fixed = await dayOf(sara, one);
+    assert.deepEqual([fixed.status, fixed.regularized, fixed.minutes], ['present', true, 480]);
+    await am.post(`/api/attendance/regularizations/${sent.regularization.id}/review`).send({ decision: 'approved' }).expect(409);
+    // The AM can read Sara's month; Omar cannot.
+    await am.get(`/api/attendance/month?month=${one.slice(0, 7)}&user=${worker.id}`).expect(200);
+    await omar.get(`/api/attendance/month?month=${one.slice(0, 7)}&user=${worker.id}`).expect(403);
+
+    // Three a month: the approved one and two waiting use them up; a
+    // withdrawn or rejected one gives its turn back.
+    const second = (await ask(two).expect(201)).body.regularization;
+    await ask(three).expect(201);
+    assert.match((await ask(four).expect(409)).body.message, /all 3 regularizations/);
+    await sara.post(`/api/attendance/regularizations/${second.id}/withdraw`).expect(204);
+    const again = (await ask(four).expect(201)).body.regularization;
+    await am.post(`/api/attendance/regularizations/${again.id}/review`).send({ decision: 'rejected', note: 'You were not in' }).expect(200);
+    const month = (await sara.get(`/api/attendance/month?month=${one.slice(0, 7)}`).expect(200)).body.regularization;
+    assert.deepEqual([month.used, month.left, month.limit], [2, 1, 3]);
+    assert.equal((await dayOf(sara, four)).status, 'absent');
+  });
+
+  it('shows the AM the team for a day, and exports the month', async () => {
+    const { worker, assistant, other } = await crew();
+    const [date] = pastDays(1);
+    await record(worker, date, [['10:00', '18:00']]);
+    const am = await signIn(assistant);
+    const team = (await am.get(`/api/attendance/team?date=${date}`).expect(200)).body;
+    const byName = Object.fromEntries(team.items.map((item) => [item.name, item.status]));
+    assert.equal(byName['Sara Worker'], 'present');
+    assert.equal(byName['Omar Other'], 'absent');
+    const sara = await signIn(worker);
+    await sara.get('/api/attendance/team').expect(403);
+    const file = await am
+      .get(`/api/attendance/team.xlsx?month=${date.slice(0, 7)}`)
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const { default: ExcelJS } = await import('exceljs');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(file.body);
+    const sheet = book.worksheets[0];
+    const saraRow = sheet.getRow(2 + team.items.findIndex((item) => item.name === 'Sara Worker'));
+    assert.equal(saraRow.getCell(2 + Number(date.slice(8))).value, 'P');
+    assert.equal(book.getWorksheet('Check-ins').rowCount, 2);
+    void other;
+  });
+});

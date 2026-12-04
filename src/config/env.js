@@ -29,6 +29,19 @@ const schema = z.object({
   // The departments that may use the work tracker (daily targets), comma
   // separated. Other departments keep track of time another way.
   WORK_TRACKER_DEPARTMENTS: z.string().default('Content Integration'),
+  // Attendance (check-in and check-out), as Zoho People counts it: the
+  // shift, the hours for a full and a half day, and regularization requests
+  // (a missed check-in or check-out put right) each person may send a month,
+  // for how many days back. ATTENDANCE_START (YYYY-MM-DD) is the first day
+  // counted; empty means the day the first person checked in.
+  SHIFT_START: z.string().regex(/^\d{2}:\d{2}$/).default('10:00'),
+  SHIFT_END: z.string().regex(/^\d{2}:\d{2}$/).default('18:00'),
+  FULL_DAY_MINUTES: z.coerce.number().int().min(60).max(1440).default(480),
+  HALF_DAY_MINUTES: z.coerce.number().int().min(30).max(1440).default(240),
+  ATTENDANCE_GRACE_MINUTES: z.coerce.number().int().min(0).max(120).default(10),
+  REGULARIZATION_LIMIT: z.coerce.number().int().min(0).max(31).default(3),
+  REGULARIZATION_DAYS: z.coerce.number().int().min(1).max(366).default(30),
+  ATTENDANCE_START: z.string().default(''),
 
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
