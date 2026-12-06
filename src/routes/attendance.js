@@ -118,9 +118,11 @@ router.post('/check-out', async (req, res) => {
 
 // ----- A month of someone's days ----------------------------------------------
 
-async function regularizationsLeft(user, month) {
+// How many regularizations someone sent for a month (waiting and approved),
+// and how many days back one may go. There is no limit on how many.
+async function regularizationsSent(user, month) {
   const used = await Regularization.countDocuments({ user: user._id ?? user.id, month, status: { $in: ['pending', 'approved'] } });
-  return { used, limit: env.REGULARIZATION_LIMIT, left: Math.max(0, env.REGULARIZATION_LIMIT - used), days: env.REGULARIZATION_DAYS };
+  return { used, days: env.REGULARIZATION_DAYS };
 }
 
 router.get('/month', validate({ query: z.object({ month: monthParam.optional(), user: objectId.optional() }) }), async (req, res) => {
@@ -137,7 +139,7 @@ router.get('/month', validate({ query: z.object({ month: monthParam.optional(), 
     shift: shift(),
     days,
     summary: summaryOf(days.filter((item) => item.date <= officeToday())),
-    regularization: { ...(await regularizationsLeft(person, month)), requests: requests.map((item) => item.toJSON()) },
+    regularization: { ...(await regularizationsSent(person, month)), requests: requests.map((item) => item.toJSON()) },
   });
 });
 
@@ -186,8 +188,6 @@ router.post(
       throw conflict('A regularization for this day is already waiting for approval.');
     }
     const month = date.slice(0, 7);
-    const { left, limit } = await regularizationsLeft(req.user, month);
-    if (left <= 0) throw conflict(`You have used all ${limit} regularizations for this month.`);
     const item = await Regularization.create({ user: req.user._id, date: parseDay(date), month, checkIn, checkOut, reason });
     const reviewers = await reviewersFor(req.user);
     await notifyUsers(req.user.hidden ? [] : reviewers.map((person) => person.id), {
@@ -200,7 +200,6 @@ router.post(
     res.status(201).json({
       regularization: item.toJSON(),
       reviewers: reviewers.map((person) => ({ id: person.id, name: person.name })),
-      left: left - 1,
     });
   },
 );

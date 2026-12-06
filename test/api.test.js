@@ -3368,7 +3368,7 @@ describe('attendance', () => {
       sent.reviewers.map((person) => person.name),
       ['Sales AM'],
     );
-    assert.equal(sent.left, 2);
+    assert.equal(sent.left, undefined);
     await ask(one).expect(409);
 
     // A colleague cannot decide it; the AM sees it and approves.
@@ -3390,16 +3390,15 @@ describe('attendance', () => {
     await am.get(`/api/attendance/month?month=${one.slice(0, 7)}&user=${worker.id}`).expect(200);
     await omar.get(`/api/attendance/month?month=${one.slice(0, 7)}&user=${worker.id}`).expect(403);
 
-    // Three a month: the approved one and two waiting use them up; a
-    // withdrawn or rejected one gives its turn back.
+    // No limit on how many a month: a fourth goes through as well. Withdrawn
+    // and rejected ones are not counted as sent.
     const second = (await ask(two).expect(201)).body.regularization;
     await ask(three).expect(201);
-    assert.match((await ask(four).expect(409)).body.message, /all 3 regularizations/);
-    await sara.post(`/api/attendance/regularizations/${second.id}/withdraw`).expect(204);
     const again = (await ask(four).expect(201)).body.regularization;
+    await sara.post(`/api/attendance/regularizations/${second.id}/withdraw`).expect(204);
     await am.post(`/api/attendance/regularizations/${again.id}/review`).send({ decision: 'rejected', note: 'You were not in' }).expect(200);
     const month = (await sara.get(`/api/attendance/month?month=${one.slice(0, 7)}`).expect(200)).body.regularization;
-    assert.deepEqual([month.used, month.left, month.limit], [2, 1, 3]);
+    assert.deepEqual([month.used, month.left, month.limit], [2, undefined, undefined]);
     assert.equal((await dayOf(sara, four)).status, 'absent');
   });
 

@@ -36,7 +36,6 @@ const schema = z.object({
   FULL_DAY_MINUTES: z.coerce.number().int().min(60).max(1440).default(480),
   HALF_DAY_MINUTES: z.coerce.number().int().min(30).max(1440).default(240),
   ATTENDANCE_GRACE_MINUTES: z.coerce.number().int().min(0).max(120).default(10),
-  REGULARIZATION_LIMIT: z.coerce.number().int().min(0).max(31).default(3),
   REGULARIZATION_DAYS: z.coerce.number().int().min(1).max(366).default(30),
   ATTENDANCE_START: z.string().default(''),
 

@@ -6,9 +6,8 @@ const { ObjectId } = mongoose.Schema.Types;
 // A request to put a day's attendance right (a missed check-in or
 // check-out), like Zoho People's attendance regularization: the day, the
 // check-in and check-out times it should have, and why. Whoever decides the
-// person's leave approves it; approved, the day takes these times. Each
-// person may send a few a month (REGULARIZATION_LIMIT; waiting and approved
-// ones count).
+// person's leave approves it; approved, the day takes these times. There is
+// no limit on how many a person sends; only one may wait per day.
 const regularizationSchema = new mongoose.Schema(
   {
     user: { type: ObjectId, ref: 'User', required: true, index: true },
