@@ -43,7 +43,7 @@ const leave = {
   session: 'full',
   days: 2,
   reason: 'Personal work',
-  mailMessageId: newMessageId(),
+  mailMessageId: await newMessageId(employee),
 };
 
 // Only the test address receives these, never the CC list.

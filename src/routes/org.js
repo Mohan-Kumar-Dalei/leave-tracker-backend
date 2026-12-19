@@ -89,7 +89,7 @@ async function invite({ department, role, name: who, email: address, designation
     designation,
     invitedBy: owner._id,
   });
-  const sent = await sendMail({ to: [address], sender: owner, ...inviteMail({ invite: saved, department, token, inviter: owner }) });
+  const sent = await sendMail({ to: [address], sender: owner, quiet: true, ...inviteMail({ invite: saved, department, token, inviter: owner }) });
   return { role, name: who, email: address, link: inviteUrl(token), sent };
 }
 

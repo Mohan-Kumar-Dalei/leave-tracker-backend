@@ -138,7 +138,7 @@ router.post(
       designation: 'Assistant Manager',
       invitedBy: req.user._id,
     });
-    const sent = await sendMail({ to: [address], sender: req.user, ...inviteMail({ invite, department, token, inviter: req.user }) });
+    const sent = await sendMail({ to: [address], sender: req.user, quiet: true, ...inviteMail({ invite, department, token, inviter: req.user }) });
     res.status(201).json({ invite: { name, email: address, link: inviteUrl(token), sent } });
   },
 );
@@ -158,7 +158,7 @@ router.post(
     const code = await joinCodeOf(department);
     const emails = [...new Set(req.valid.body.emails)];
     const results = await Promise.all(
-      emails.map((address) => sendMail({ to: [address], sender: req.user, ...joinLinkMail({ department, code, sender: req.user }) })),
+      emails.map((address) => sendMail({ to: [address], sender: req.user, quiet: true, ...joinLinkMail({ department, code, sender: req.user }) })),
     );
     res.json({ sent: results.filter(Boolean).length, failed: results.filter((ok) => !ok).length });
   },

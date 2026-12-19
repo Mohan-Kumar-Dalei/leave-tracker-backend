@@ -20,7 +20,7 @@ const { connectDb } = await import('../src/config/db.js');
 const { default: Notification } = await import('../src/models/Notification.js');
 const { default: User } = await import('../src/models/User.js');
 const { open } = await import('../src/services/secretBox.js');
-const { deliverMail } = await import('../src/services/mail.js');
+const { deliverMail, newMessageId, outbox } = await import('../src/services/mail.js');
 const { smtp } = await import('../src/services/appPassword.js');
 const { default: AppPasswordLink } = await import('../src/models/AppPasswordLink.js');
 const { default: Department } = await import('../src/models/Department.js');
@@ -94,6 +94,15 @@ describe('Gmail App Password', () => {
     };
     assert.equal(await deliverMail(mail(user)), true);
     assert.equal(used, false);
+  });
+
+  it('names the domain the mail leaves from in its Message-ID', async () => {
+    const user = await makeUser({ email: 'someone@gmail.com' });
+    const agent = await signIn(user);
+    await agent.post('/api/me/gmail/app-password').send({ appPassword: 'abcd efgh ijkl mnop' });
+    const link = await AppPasswordLink.findOne({ user: user._id });
+    assert.match(await newMessageId(user), link ? /^<[0-9a-f-]{36}@gmail\.com>$/ : /^never$/);
+    assert.doesNotMatch(await newMessageId(await makeUser()), /gmail\.com/);
   });
 
   it('checks the App Password with Gmail before saving it, encrypted', async () => {
@@ -178,6 +187,70 @@ describe('Gmail App Password', () => {
     assert.ok(await Notification.findOne({ recipient: user._id, kind: 'gmail', title: /App Password/ }));
     const status = await agent.get('/api/me/gmail').expect(200);
     assert.deepEqual([status.body.connected, status.body.needsReconnect], [false, true]);
+  });
+});
+
+describe('on the live server, which has no mailbox of its own', () => {
+  const mail = (sender) => ({ to: ['boss@example.com'], sender, subject: 'Leave Application', html: '<p>Hi</p>', text: 'Hi' });
+  const bell = (user) => Notification.find({ recipient: user._id, kind: 'gmail' });
+  before(() => {
+    outbox.on = false;
+  });
+  after(() => {
+    outbox.on = true;
+  });
+
+  it('says a mail without an App Password did not go, and tells the sender', async () => {
+    const user = await makeUser();
+    assert.equal(await deliverMail(mail(user)), false);
+    const [note, ...more] = await bell(user);
+    assert.equal(more.length, 0);
+    assert.equal(note.title, 'Your mail did not go');
+    assert.match(note.body, /"Leave Application" was not mailed.*App Password/);
+    assert.equal(note.link, '/profile');
+
+    const agent = await signIn(user);
+    const { body } = await agent.get('/api/me/gmail').expect(200);
+    assert.deepEqual([body.connected, body.appCanMail], [false, false]);
+  });
+
+  it('stays quiet for callers that say it themselves', async () => {
+    const user = await makeUser();
+    assert.equal(await deliverMail({ ...mail(user), quiet: true }), false);
+    assert.equal((await bell(user)).length, 0);
+  });
+
+  it('tells once when Google stops accepting the App Password, or cannot be reached', async () => {
+    const user = await makeUser();
+    const agent = await signIn(user);
+    await agent.post('/api/me/gmail/app-password').send({ appPassword: 'abcdefghijklmnop' }).expect(200);
+    assert.equal(await deliverMail(mail(user)), true);
+    assert.equal((await bell(user)).length, 0);
+
+    gmailSmtp.send = async () => {
+      throw new Error('timed out');
+    };
+    assert.equal(await deliverMail(mail(user)), false);
+    assert.match((await bell(user))[0].body, /Gmail did not take it/);
+
+    await Notification.deleteMany({});
+    gmailSmtp.send = async () => {
+      throw authError();
+    };
+    assert.equal(await deliverMail(mail(user)), false);
+    const notes = await bell(user);
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].title, 'Add your App Password again');
+    assert.match(notes[0].body, /was not mailed/);
+  });
+
+  it('answers a forgotten password the same for everyone', async () => {
+    const user = await makeUser();
+    const answers = await Promise.all(
+      [user.email, 'nobody@example.com'].map((email) => request(app).post('/api/auth/forgot-password').send({ email }).expect(200)),
+    );
+    assert.equal(answers[0].body.message, answers[1].body.message);
+    assert.match(answers[0].body.message, /App Password/);
   });
 });
 

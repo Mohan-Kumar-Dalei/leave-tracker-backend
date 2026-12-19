@@ -11,6 +11,7 @@ import Holiday from '../models/Holiday.js';
 import Leave, { ACTIVE_STATUSES, LEAVE_STATUSES } from '../models/Leave.js';
 import { BALANCE_HEADERS, balanceCells, getBalances, getMonthlyUsage } from '../services/balances.js';
 import { mailContacts } from '../services/contacts.js';
+import { appCanMail } from '../services/mail.js';
 import { departmentOf, leaveOwnersIn, reviewersFor } from '../services/scope.js';
 import {
   appPasswordAvailable,
@@ -314,6 +315,8 @@ router.get('/gmail', async (req, res) => {
   res.json({
     available,
     connected: Boolean(link && !link.brokenAt),
+    // Without an App Password, whether the app can mail for them at all.
+    appCanMail: appCanMail(),
     email: link?.email ?? req.user.email,
     needsReconnect: Boolean(link?.brokenAt),
     lastSentAt: link?.lastSentAt ?? null,

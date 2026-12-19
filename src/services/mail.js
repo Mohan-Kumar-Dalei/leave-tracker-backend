@@ -5,9 +5,16 @@ import nodemailer from 'nodemailer';
 import env from '../config/env.js';
 import { activeAppPasswordFor, markAppPasswordBroken, sendWithAppPassword } from './appPassword.js';
 import User from '../models/User.js';
+import { withPicturesInside } from './mailImages.js';
 import { notifyUsers } from './notify.js';
 
 const OUTBOX_DIR = path.resolve('.mail-outbox');
+
+// On a developer's computer a mail that cannot go is kept as a file to look
+// at. On the live server that would only hide that nobody received it.
+export const outbox = { on: !env.isProduction };
+// Whether a mail can go for someone without a Gmail App Password.
+export const appCanMail = () => env.mailEnabled || outbox.on;
 
 const transporter = env.mailEnabled
   ? nodemailer.createTransport({
@@ -21,10 +28,13 @@ const transporter = env.mailEnabled
   : null;
 
 // A Message-ID we choose ourselves, so it can be saved before the mail goes out
-// and used later to thread the reply under it.
-export function newMessageId() {
-  const domain = env.mailAddress.split('@')[1] || 'localhost';
-  return `<leave.${crypto.randomUUID()}@${domain}>`;
+// and used later to thread the reply under it. It names the domain the mail
+// really leaves from: one that does not match the sender looks forged, and
+// inboxes send such a mail to spam.
+export async function newMessageId(sender) {
+  const link = sender ? await activeAppPasswordFor(sender._id ?? sender.id) : null;
+  const domain = (link?.email ?? env.mailAddress).split('@')[1] || 'localhost';
+  return `<${crypto.randomUUID()}@${domain}>`;
 }
 
 const one = (entry) => (typeof entry === 'object' && entry ? `${entry.name} <${entry.address}>` : entry);
@@ -51,26 +61,51 @@ async function saveToOutbox(message) {
   console.log(`[mail] SMTP not configured, saved "${message.subject}" to ${path.relative('.', file)}`);
 }
 
-// Tries the sender's Gmail App Password. Returns true when Gmail took the mail.
+// Tries the sender's Gmail App Password, and says how that went: 'sent', 'none'
+// (nothing saved), 'rejected' (Google no longer takes it) or 'failed'.
 async function sendWithOwnAppPassword(sender, message) {
   const link = await activeAppPasswordFor(sender._id ?? sender.id);
-  if (!link) return false;
+  if (!link) return 'none';
 
   try {
-    await sendWithAppPassword(link, { ...message, from: { name: sender.name, address: link.email }, replyTo: undefined });
-    return true;
+    await sendWithAppPassword(link, {
+      ...message,
+      ...(await withPicturesInside(message.html)),
+      from: { name: sender.name, address: link.email },
+      replyTo: undefined,
+    });
+    return 'sent';
   } catch (error) {
     console.error(`[mail] App Password of ${link.email} could not send "${message.subject}": ${error.message}`);
-    if (error.rejected) {
-      await markAppPasswordBroken(link, error.message);
-      await notifyUsers([link.user], {
-        kind: 'gmail',
-        title: 'Add your App Password again',
-        body: 'Google stopped accepting your App Password, which happens after a password change. Make a new one and add it in your profile.',
-        link: '/profile',
-      });
-    }
-    return false;
+    if (!error.rejected) return 'failed';
+    await markAppPasswordBroken(link, error.message);
+    return 'rejected';
+  }
+}
+
+// The bell of the person the mail speaks for. Nobody should believe a mail
+// went when it did not. `quiet` is for callers that say it themselves.
+async function tellSender(sender, { tried, went, subject, quiet }) {
+  const recipient = sender?._id ?? sender?.id;
+  if (!recipient) return;
+  const lost = went || quiet ? '' : `"${subject}" was not mailed. `;
+  if (tried === 'rejected') {
+    await notifyUsers([recipient], {
+      kind: 'gmail',
+      title: 'Add your App Password again',
+      body: `${lost}Google stopped accepting your App Password, which happens after a password change. Make a new one and add it in your profile.`,
+      link: '/profile',
+    });
+  } else if (lost) {
+    await notifyUsers([recipient], {
+      kind: 'gmail',
+      title: 'Your mail did not go',
+      body:
+        tried === 'none'
+          ? `${lost}Add your Gmail App Password in your profile, so your mails can go. What you did in TeamDesk is saved.`
+          : `${lost}Gmail did not take it just now. What you did in TeamDesk is saved.`,
+      link: '/profile',
+    });
   }
 }
 
@@ -102,7 +137,8 @@ export async function withNames(addresses = []) {
   });
 }
 
-export async function deliverMail({ to, cc, sender, subject, html, text, messageId, inReplyTo }) {
+// Says whether it went.
+export async function deliverMail({ to, cc, sender, subject, html, text, messageId, inReplyTo, quiet = false }) {
   const message = {
     from: sender ? { name: sender.name, address: env.mailAddress } : env.MAIL_FROM,
     replyTo: sender?.email,
@@ -116,17 +152,27 @@ export async function deliverMail({ to, cc, sender, subject, html, text, message
     references: inReplyTo ? [inReplyTo] : undefined,
   };
 
-  if (sender && (await sendWithOwnAppPassword(sender, message))) return true;
+  const tried = sender ? await sendWithOwnAppPassword(sender, message) : 'none';
+  if (tried === 'sent') return true;
 
+  const went = await sendFromApp(message);
+  await tellSender(sender, { tried, went, subject, quiet }).catch((error) => console.error(`[mail] could not tell the sender: ${error.message}`));
+  return went;
+}
+
+async function sendFromApp(message) {
   try {
-    if (!transporter) {
+    if (transporter) {
+      await transporter.sendMail({ ...message, ...(await withPicturesInside(message.html)) });
+      return true;
+    }
+    if (outbox.on) {
       await saveToOutbox(message);
       return true;
     }
-    await transporter.sendMail(message);
-    return true;
+    console.error(`[mail] not sent, no mailbox and no App Password: "${message.subject}"`);
   } catch (error) {
-    console.error(`[mail] could not send "${subject}": ${error.message}`);
-    return false;
+    console.error(`[mail] could not send "${message.subject}": ${error.message}`);
   }
+  return false;
 }

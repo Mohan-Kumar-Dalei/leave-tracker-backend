@@ -16,6 +16,8 @@ const workMailSchema = new mongoose.Schema(
     message: { type: String, trim: true, maxlength: 2000 },
     // The table, when it was changed by hand, so an update starts from it.
     sheet: { type: mongoose.Schema.Types.Mixed },
+    // The table as the day's work made it then, to tell if the work changed since.
+    made: { type: mongoose.Schema.Types.Mixed },
     messageId: { type: String },
     status: { type: String, enum: ['sending', 'sent', 'failed'], default: 'sending' },
   },

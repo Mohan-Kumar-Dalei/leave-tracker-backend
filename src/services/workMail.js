@@ -62,6 +62,12 @@ export function workTable({ entries, counts = [], notes = [] }) {
   return { works, note: notes.join(', ') };
 }
 
+// The same with every value as text, the way the app holds it.
+export const asText = (table) => ({
+  ...table,
+  works: table.works.map((work) => ({ ...work, rows: work.rows.map((row) => ({ label: row.label, value: String(row.value) })) })),
+});
+
 // A table changed by hand in a page opened before the works were put one under
 // the other: a column for each became a piece of work.
 export const fromColumns = ({ label, columns, rows, note }) => ({

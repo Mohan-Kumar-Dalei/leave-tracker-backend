@@ -118,7 +118,7 @@ router.post('/', applyLimiter, validate({ body: applySchema }), async (req, res)
     message: body.message,
     mailTo: chosenTo,
     cc,
-    mailMessageId: newMessageId(),
+    mailMessageId: await newMessageId(req.user),
   });
 
   res.status(201).json({ leave });

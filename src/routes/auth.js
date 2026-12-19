@@ -6,7 +6,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { authLimiter, passwordMailLimiter, refreshLimiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 import User from '../models/User.js';
-import { sendMail } from '../services/mail.js';
+import { appCanMail, sendMail } from '../services/mail.js';
 import { resetMail } from '../services/mailTemplates.js';
 import {
   endSession,
@@ -100,13 +100,17 @@ router.post(
         { resetTokenHash: sha256(token), resetTokenExpires: new Date(Date.now() + RESET_TTL_MS) },
       );
       // Sent as the person themselves: with their saved Gmail App Password it
-      // goes from their own Gmail to their own inbox. The server has no
-      // mailbox of its own, so without one it waits in the outbox.
-      sendMail({ to: user.email, sender: user, ...resetMail({ user, token }) });
+      // goes from their own Gmail to their own inbox. Without one, and with
+      // no mailbox on the server, it cannot go; the answer below says so.
+      sendMail({ to: user.email, sender: user, quiet: true, ...resetMail({ user, token }) });
     }
 
     // Same answer either way, so this cannot reveal who has an account.
-    res.json({ message: 'If that email has an account, a reset link is on its way.' });
+    res.json({
+      message: appCanMail()
+        ? 'If that email has an account, a reset link is on its way.'
+        : 'If that email has an account with a Gmail App Password saved in its profile, a reset link is on its way.',
+    });
   },
 );
 

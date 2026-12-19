@@ -18,7 +18,7 @@ import { newMessageId, sendMail } from '../services/mail.js';
 import { broadcastChange, notifyUsers } from '../services/notify.js';
 import { CASE_INSENSITIVE } from '../services/departments.js';
 import { departmentOf, rankOf, reviewersFor, setsWorkVisibility } from '../services/scope.js';
-import { fromColumns, isDone, workDetailsMail, workMessage, workSubject } from '../services/workMail.js';
+import { asText, fromColumns, isDone, workDetailsMail, workTable, workMessage, workSubject } from '../services/workMail.js';
 import { csvFor, departmentsFor, plainEntry, sheetFor, teamFor, workbookFor } from '../services/workSheet.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
@@ -499,24 +499,33 @@ router.put(
 
     let record = null;
     let earlier = null;
+    let counted = {};
     if (mail) {
+      const note = await WorkDayNote.findOne(on);
+      counted = { entries: work, counts: note?.counts ?? [], notes: note?.notes ?? [] };
       earlier = await WorkMail.findOne({ ...on, status: 'sent' }).sort({ createdAt: 1 });
       const subject = earlier && !/^re:/i.test(mail.subject) ? `Re: ${mail.subject}` : mail.subject;
-      record = await WorkMail.create({ ...on, to, cc, subject, message: mail.message, sheet, messageId: newMessageId() });
+      record = await WorkMail.create({
+        ...on,
+        to,
+        cc,
+        subject,
+        message: mail.message,
+        sheet,
+        made: asText(workTable(counted)),
+        messageId: await newMessageId(req.user),
+      });
     }
     res.json({ entries: changed.map(({ entry }) => plainEntry(entry)), mail: record });
     broadcastChange();
     if (!record) return;
 
     try {
-      const note = await WorkDayNote.findOne(on);
       const sent = await sendMail({
         ...workDetailsMail({
           sender: req.user,
           day: date,
-          entries: work,
-          counts: note?.counts ?? [],
-          notes: note?.notes ?? [],
+          ...counted,
           table: sheet,
           to,
           cc,
@@ -525,6 +534,8 @@ router.put(
           inReplyTo: earlier?.messageId,
         }),
         messageId: record.messageId,
+        // Told below, with the way back to the Mail tab.
+        quiet: true,
       });
       record.status = sent ? 'sent' : 'failed';
     } catch (error) {

@@ -802,7 +802,7 @@ describe('mail signature details', () => {
     const { body } = await apply(agent, { from: '2031-04-01', to: '2031-04-01' }).expect(201);
     assert.equal('mailMessageId' in body.leave, false);
     const stored = await Leave.findById(body.leave.id).select('+mailMessageId');
-    assert.match(stored.mailMessageId, /^<leave\..+@.+>$/);
+    assert.match(stored.mailMessageId, /^<[0-9a-f-]{36}@.+>$/);
   });
 });
 

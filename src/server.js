@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { syncDepartments } from './services/departments.js';
 import { completeUsers, syncPendingUsers } from './services/pendingUsers.js';
 import { closeAllStreams } from './services/events.js';
+import { outbox } from './services/mail.js';
 
 async function start() {
   await connectDb();
@@ -23,7 +24,11 @@ async function start() {
   const server = app.listen(env.PORT, () => {
     console.log(`API listening on http://localhost:${env.PORT}`);
     if (!env.mailEnabled) {
-      console.log('SMTP is not configured, mails will be saved to .mail-outbox/');
+      console.log(
+        outbox.on
+          ? 'SMTP is not configured, mails will be saved to .mail-outbox/'
+          : 'SMTP is not configured, mails go only from people with a Gmail App Password',
+      );
     }
   });
 
