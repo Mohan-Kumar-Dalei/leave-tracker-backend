@@ -1,11 +1,11 @@
 import { escapeHtml, signatureHtml, signatureText, slash } from './leaveMail.js';
 
 // The "work details" mail people send at the end of the day, the way they
-// wrote it by hand: a line or two, a table of the day's work (one column for
-// each piece of work), then thanks and the signature.
+// wrote it by hand: a line or two, a table of the day's work (each piece of
+// work under the last), then thanks and the signature.
 
-// The rows every mail carries, 0 when nothing was counted. Anything else that
-// was counted gets a row of its own after the first three.
+// The order the rows come in: these first, then anything else that was
+// counted, then the last two, which are always there (0 when nothing was).
 const FIRST = [
   ['No. of Fixed', /^fixed$/i],
   ['No. of Integration Fixed', /^integration fixed$/i],
@@ -24,68 +24,77 @@ export const isDone = (entry) => (entry.achieved ?? null) !== null || (entry.bre
 const nameOf = (entry) =>
   entry.category && entry.category.toLowerCase() !== entry.task.toLowerCase() ? `${entry.category} - ${entry.task}` : entry.task;
 
-// The table: its columns (the work done), and its rows with a number for
-// each column. The app draws the same one before the mail goes (see
-// lib/workMail.js there); keep the two alike.
-export function workTable({ entries, counts = [], notes = [] }) {
-  const columns = entries.filter(isDone).map((entry) => ({
-    name: nameOf(entry),
-    total: entry.achieved ?? entry.breakdown.reduce((sum, line) => sum + line.count, 0),
-    lines: entry.breakdown ?? [],
-  }));
-  // Counts for the day that name no piece of work.
-  if (counts.length) columns.push({ name: 'Other counts', total: null, lines: counts });
-
-  const numbers = columns.map(({ lines }) => {
-    const byRow = new Map();
-    for (const line of lines) {
-      const key = rowOf(line.label).toLowerCase();
-      byRow.set(key, (byRow.get(key) ?? 0) + line.count);
-    }
-    return byRow;
-  });
-  const extra = new Map();
-  for (const line of columns.flatMap((column) => column.lines)) {
+// One piece of work in the table: its name, how many in all, then what came of
+// it, the way the day's comment tells it.
+function workRows({ name, total, lines }) {
+  const numbers = new Map();
+  for (const line of lines) {
     const label = rowOf(line.label);
-    if (USUAL.some(([usual]) => usual === label) || extra.has(label.toLowerCase())) continue;
-    extra.set(label.toLowerCase(), label);
+    const key = label.toLowerCase();
+    numbers.set(key, { label: numbers.get(key)?.label ?? label, value: (numbers.get(key)?.value ?? 0) + line.count });
   }
-  const labels = [...FIRST.map(([label]) => label), ...extra.values(), ...LAST.map(([label]) => label)];
+  const take = (label) => {
+    const found = numbers.get(label.toLowerCase());
+    numbers.delete(label.toLowerCase());
+    return found;
+  };
+  const first = FIRST.map(([label]) => take(label)).filter(Boolean);
+  const last = LAST.map(([label]) => take(label) ?? { label, value: 0 });
   return {
     label: 'Work Name',
-    columns: columns.map((column) => column.name),
-    rows: [
-      { label: 'Total Number', values: columns.map((column) => column.total ?? '-') },
-      ...labels.map((label) => ({ label, values: numbers.map((byRow) => byRow.get(label.toLowerCase()) ?? 0) })),
-    ],
-    note: notes.join(', '),
+    name,
+    rows: [...(total === null ? [] : [{ label: 'Total Number', value: total }]), ...first, ...numbers.values(), ...last],
   };
 }
 
+// The table: the day's work one under the other. The app draws the same one
+// before the mail goes (see lib/workMail.js there); keep the two alike.
+export function workTable({ entries, counts = [], notes = [] }) {
+  const works = entries.filter(isDone).map((entry) =>
+    workRows({
+      name: nameOf(entry),
+      total: entry.achieved ?? entry.breakdown.reduce((sum, line) => sum + line.count, 0),
+      lines: entry.breakdown ?? [],
+    }),
+  );
+  // Counts for the day that name no piece of work.
+  if (counts.length) works.push(workRows({ name: 'Other counts', total: null, lines: counts }));
+  return { works, note: notes.join(', ') };
+}
+
+// A table changed by hand in a page opened before the works were put one under
+// the other: a column for each became a piece of work.
+export const fromColumns = ({ label, columns, rows, note }) => ({
+  works: columns.map((name, index) => ({ label, name, rows: rows.map((row) => ({ label: row.label, value: row.values[index] })) })),
+  note,
+});
+
 const EDGE = 'border:1px solid #000000;padding:4px 6px';
 
-function tableHtml(day, { label, columns, rows, note }) {
-  const name = (text) => `<td style="${EDGE};font-weight:bold;text-align:left">${escapeHtml(text)}</td>`;
-  const cell = (text, span = 1) => `<td${span > 1 ? ` colspan="${span}"` : ''} style="${EDGE};text-align:center">${escapeHtml(text)}</td>`;
-  const body = [
-    { label, cells: columns.map((column) => cell(column)).join('') },
-    ...rows.map((row) => ({ label: row.label, cells: row.values.map((value) => cell(value)).join('') })),
-    ...(note ? [{ label: 'Comment', cells: cell(note, columns.length) }] : []),
-  ];
-  const head = `${EDGE};background:#1155cc;color:#ffffff;font-weight:bold;text-align:center`;
-  return `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%;max-width:${columns.length > 1 ? 760 : 608}px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#000000">
-<tr><td style="${head}">Date</td><td${columns.length > 1 ? ` colspan="${columns.length}"` : ''} style="${head}">${slash(day)}</td></tr>
-${body.map((row, index) => `<tr style="background:${index % 2 ? '#f3f3f3' : '#ffffff'}">${name(row.label)}${row.cells}</tr>`).join('\n')}
+function tableHtml(day, { works, note }) {
+  // Two equal halves, with the names on the left kept on one line.
+  const line = (label, value, background, bold = false) =>
+    `<tr style="background:${background}"><td style="${EDGE};font-weight:bold;text-align:left;white-space:nowrap;width:50%">${escapeHtml(label)}</td><td style="${EDGE};text-align:center;width:50%${bold ? ';font-weight:bold' : ''}">${escapeHtml(value)}</td></tr>`;
+  const head = `${EDGE};background:#1155cc;color:#ffffff;font-weight:bold;text-align:center;width:50%`;
+  // With more than one, a tint on each name shows where its work begins.
+  const many = works.length > 1;
+  const body = works.flatMap((work) => [
+    line(work.label, work.name, many ? '#dce6f9' : '#ffffff', many),
+    ...work.rows.map((row, index) => line(row.label, row.value, index % 2 ? '#ffffff' : '#f3f3f3')),
+  ]);
+  if (note) body.push(line('Comment', note, '#ffffff'));
+  return `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%;max-width:608px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#000000">
+<tr><td style="${head}">Date</td><td style="${head}">${slash(day)}</td></tr>
+${body.join('\n')}
 </table>`;
 }
 
-const tableText = (day, { label, columns, rows, note }) =>
+const tableText = (day, { works, note }) =>
   [
     `Date: ${slash(day)}`,
-    `${label}: ${columns.join(' | ')}`,
-    ...rows.map((row) => `${row.label}: ${row.values.join(' | ')}`),
+    ...works.map((work) => [`${work.label}: ${work.name}`, ...work.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')),
     ...(note ? [`Comment: ${note}`] : []),
-  ].join('\n');
+  ].join('\n\n');
 
 export const workSubject = (day) => `Work Details - ${slash(day)}`;
 export const workMessage = (day, isToday, greeting = 'Hi Sir,') =>

@@ -15,7 +15,7 @@ const workMailSchema = new mongoose.Schema(
     subject: { type: String, trim: true, maxlength: 150 },
     message: { type: String, trim: true, maxlength: 2000 },
     // The table, when it was changed by hand, so an update starts from it.
-    table: { type: mongoose.Schema.Types.Mixed },
+    sheet: { type: mongoose.Schema.Types.Mixed },
     messageId: { type: String },
     status: { type: String, enum: ['sending', 'sent', 'failed'], default: 'sending' },
   },

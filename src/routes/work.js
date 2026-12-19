@@ -18,7 +18,7 @@ import { newMessageId, sendMail } from '../services/mail.js';
 import { broadcastChange, notifyUsers } from '../services/notify.js';
 import { CASE_INSENSITIVE } from '../services/departments.js';
 import { departmentOf, rankOf, reviewersFor, setsWorkVisibility } from '../services/scope.js';
-import { isDone, workDetailsMail, workMessage, workSubject } from '../services/workMail.js';
+import { fromColumns, isDone, workDetailsMail, workMessage, workSubject } from '../services/workMail.js';
 import { csvFor, departmentsFor, plainEntry, sheetFor, teamFor, workbookFor } from '../services/workSheet.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
@@ -407,6 +407,22 @@ router.put('/entries', validate({ body: z.strictObject({ user: objectId, date: d
   broadcastChange();
 });
 
+const rowName = z.string().trim().min(1, 'Give every row a name').max(80);
+const mailSheet = z.strictObject({
+  works: z
+    .array(
+      z.strictObject({
+        label: rowName,
+        name: z.string().trim().min(1, 'Give every piece of work a name').max(120),
+        rows: z.array(z.strictObject({ label: rowName, value: z.string().trim().max(300) })).max(40, 'Keep each piece of work to 40 rows'),
+      }),
+    )
+    .min(1, 'Keep at least one piece of work in the table')
+    .max(40),
+  note: z.string().trim().max(2000).default(''),
+});
+
+// The same from a page opened before the works were put one under the other.
 const mailTable = z
   .strictObject({
     label: z.string().trim().min(1, 'Give every row a name').max(80),
@@ -448,6 +464,7 @@ router.put(
           message: z.string().trim().min(2, 'Write a line for the mail').max(2000, 'Keep the mail under 2000 characters'),
           // The table as the person changed it for the mail. It changes the
           // mail only, never the work that is saved.
+          sheet: mailSheet.optional(),
           table: mailTable.optional(),
         })
         .optional(),
@@ -455,6 +472,7 @@ router.put(
   }),
   async (req, res) => {
     const { user, date, entries: changes, mail } = req.valid.body;
+    const sheet = mail?.sheet ?? (mail?.table && fromColumns(mail.table));
     if (!changes.length && !mail) throw badRequest('There is nothing to save.');
     const on = { user, date: parseDay(date) };
     if (mail && user !== req.user.id) throw forbidden('You can only mail your own work.');
@@ -484,7 +502,7 @@ router.put(
     if (mail) {
       earlier = await WorkMail.findOne({ ...on, status: 'sent' }).sort({ createdAt: 1 });
       const subject = earlier && !/^re:/i.test(mail.subject) ? `Re: ${mail.subject}` : mail.subject;
-      record = await WorkMail.create({ ...on, to, cc, subject, message: mail.message, table: mail.table, messageId: newMessageId() });
+      record = await WorkMail.create({ ...on, to, cc, subject, message: mail.message, sheet, messageId: newMessageId() });
     }
     res.json({ entries: changed.map(({ entry }) => plainEntry(entry)), mail: record });
     broadcastChange();
@@ -499,7 +517,7 @@ router.put(
           entries: work,
           counts: note?.counts ?? [],
           notes: note?.notes ?? [],
-          table: mail.table,
+          table: sheet,
           to,
           cc,
           subject: record.subject,
