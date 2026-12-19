@@ -12,7 +12,7 @@ const subjectOf = (leave) => leave.subject || APPLICATION_SUBJECT;
 const replySubject = (leave) => `Re: ${subjectOf(leave)}`;
 export const REASON_PLACEHOLDER = '[reason]';
 
-const escapeHtml = (value = '') =>
+export const escapeHtml = (value = '') =>
   String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
@@ -27,7 +27,7 @@ function daysInWords(days) {
 }
 
 // 09/11/2026, the way people write it in these mails.
-const slash = (day) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
+export const slash = (day) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
 
 function nextDay(day) {
   const date = new Date(`${day}T00:00:00.000Z`);
@@ -204,12 +204,12 @@ export function standardSignatureHtml(person) {
 
 // A signature the person pasted wins over the standard one. It was cleaned on
 // save and is cleaned again here, in case the rules got stricter since.
-function signatureHtml(person) {
+export function signatureHtml(person) {
   if (person.signatureHtml) return cleanSignature(person.signatureHtml);
   return standardSignatureHtml(person);
 }
 
-function signatureText(person) {
+export function signatureText(person) {
   if (person.signatureHtml) return signatureToText(person.signatureHtml);
   return [
     person.name,

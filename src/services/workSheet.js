@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import mongoose from 'mongoose';
 import env from '../config/env.js';
 import Department from '../models/Department.js';
 import Holiday from '../models/Holiday.js';
@@ -51,15 +52,16 @@ export function monthDays(month) {
   return { start, end, days };
 }
 
-// Everything the sheet needs for one department and month, and what the
-// viewer may do with each person: lead (set targets) and fill (enter what
-// was achieved).
-export async function sheetFor(viewer, { department, month }) {
-  const { start, end, days } = monthDays(month);
-  const rankOf = await ranker();
-  const people = await User.find({ ...memberFilter, isActive: true, ...peopleIn([department]) })
-    .collation({ locale: 'en', strength: 2 })
-    .select('name employeeId designation role workFromHome teamLead reportsTo department sheetOrder');
+// Everyone in a department, in the sheet's order, and what the viewer may do
+// for each: lead (set targets) and fill (enter what was achieved). Saving work
+// asks only this, not the month's whole sheet.
+export async function teamFor(viewer, department) {
+  const [rankOf, people] = await Promise.all([
+    ranker(),
+    User.find({ ...memberFilter, isActive: true, ...peopleIn([department]) })
+      .collation({ locale: 'en', strength: 2 })
+      .select('name employeeId designation role workFromHome teamLead reportsTo department sheetOrder'),
+  ]);
   const reportedTo = new Set(people.map((person) => String(person.reportsTo ?? '')).filter(Boolean));
   const isLead = (person) => Boolean(person.teamLead) || reportedTo.has(person.id);
 
@@ -86,18 +88,71 @@ export async function sheetFor(viewer, { department, month }) {
         a.person.employeeId.localeCompare(b.person.employeeId),
     );
 
-  const ids = people.map((person) => person._id);
-  const [entries, holidays, leaves, comments, dayNotes] = await Promise.all([
-    WorkEntry.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).sort({ date: 1, task: 1 }),
-    Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } }).select('name date'),
-    Leave.find({ user: { $in: ids }, status: 'approved', from: { $lte: end }, to: { $gte: start } }).select(
-      'user from to session halfDays',
-    ),
-    WorkComment.find({ user: { $in: ids }, date: { $gte: start, $lte: end } })
-      .sort({ createdAt: 1 })
-      .populate('author', 'name'),
-    WorkDayNote.find({ user: { $in: ids }, date: { $gte: start, $lte: end } }).select('user date text notes counts'),
+  return {
+    people: ordered.map(({ person, rank, lead }) => ({
+      id: person.id,
+      name: person.name,
+      label: sheetLabel(person),
+      employeeId: person.employeeId,
+      designation: person.designation,
+      workFromHome: Boolean(person.workFromHome),
+      position: rank === 2 ? 'manager' : rank === 1 ? 'assistantmanager' : lead ? 'teamlead' : 'employee',
+      canLead: mayLead(person),
+      canFill: person.id === viewer.id || mayLead(person),
+      reportsTo: person.reportsTo ? String(person.reportsTo) : null,
+    })),
+    canLead: viewerIsLead,
+    // Assistant managers and managers add and remove work types.
+    canManageTypes: viewerRank >= 1,
+  };
+}
+
+// A piece of work as the app reads it. The sheet reads a month of these at
+// once, so they come straight from the database, not as full records.
+export const plainEntry = (entry) => ({
+  id: String(entry._id),
+  user: String(entry.user),
+  date: toDayString(entry.date),
+  category: entry.category ?? '',
+  task: entry.task,
+  target: entry.target ?? 0,
+  achieved: entry.achieved ?? null,
+  overtime: entry.overtime ?? 0,
+  ...(entry.targetBy ? { targetBy: String(entry.targetBy) } : {}),
+  sourceName: entry.sourceName ?? '',
+  sourceUrl: entry.sourceUrl ?? '',
+  breakdown: entry.breakdown ?? [],
+});
+
+// Everything the sheet needs for one department and month. What does not wait
+// on something else is asked for together: the database is a trip away, and
+// these trips one after another were most of the wait to open the tracker.
+export async function sheetFor(viewer, { department, month }) {
+  const { start, end, days } = monthDays(month);
+  const [team, types] = await Promise.all([teamFor(viewer, department), workTypes(department)]);
+
+  const ids = team.people.map((person) => new mongoose.Types.ObjectId(person.id));
+  const inMonth = { user: { $in: ids }, date: { $gte: start, $lte: end } };
+  const [found, holidays, leaves, comments, dayNotes, first, counts] = await Promise.all([
+    WorkEntry.find(inMonth).sort({ date: 1, task: 1 }).lean(),
+    Holiday.find({ date: { $gte: start, $lte: end }, restricted: { $ne: true } })
+      .select('name date')
+      .lean(),
+    Leave.find({ user: { $in: ids }, status: 'approved', from: { $lte: end }, to: { $gte: start } })
+      .select('user from to session halfDays')
+      .lean(),
+    WorkComment.find(inMonth).sort({ createdAt: 1 }).populate('author', 'name').lean(),
+    WorkDayNote.find(inMonth).select('user date text notes counts').lean(),
+    WorkEntry.findOne({ user: { $in: ids } })
+      .sort({ date: 1 })
+      .select('date')
+      .lean(),
+    WorkComment.aggregate([
+      { $match: { user: { $in: ids } } },
+      { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date' } }, n: { $sum: 1 } } },
+    ]),
   ]);
+  const entries = found.map(plainEntry);
 
   // Working days someone is on approved leave: full, or which half (first or
   // second); Sundays and holidays are off anyway.
@@ -119,12 +174,12 @@ export async function sheetFor(viewer, { department, month }) {
   // A public holiday is off like a Sunday: no target (a target set before the
   // day became a holiday does not count), and nothing filled in for it.
   for (const entry of entries) {
-    const day = toDayString(entry.date);
+    const day = entry.date;
     if (closed.has(day)) {
       entry.target = 0;
       continue;
     }
-    if (away[String(entry.user)]?.[day] !== 'full') continue;
+    if (away[entry.user]?.[day] !== 'full') continue;
     entry.target = 0;
     entry.achieved ??= 0;
   }
@@ -150,14 +205,6 @@ export async function sheetFor(viewer, { department, month }) {
   // up to this month (a new month gets its tab by itself), newest first, with
   // how many comments each has.
   const thisMonth = todayString(env.TIMEZONE).slice(0, 7);
-  const [first] = await WorkEntry.find({ user: { $in: ids } })
-    .sort({ date: 1 })
-    .limit(1)
-    .select('date');
-  const counts = await WorkComment.aggregate([
-    { $match: { user: { $in: ids } } },
-    { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date' } }, n: { $sum: 1 } } },
-  ]);
   const commentsIn = Object.fromEntries(counts.map((item) => [item._id, item.n]));
   const months = [];
   const earliest = [first ? toDayString(first.date).slice(0, 7) : thisMonth, month].sort()[0];
@@ -169,10 +216,13 @@ export async function sheetFor(viewer, { department, month }) {
   }
 
   // Who set the targets, by name (a lead may be outside this department).
-  const setters = [...new Set(entries.map((entry) => String(entry.targetBy ?? '')).filter(Boolean))];
-  const assigners = Object.fromEntries(
-    (await User.find({ _id: { $in: setters } }).select('name')).map((person) => [person.id, person.name]),
-  );
+  const nameOf = new Map(team.people.map((person) => [person.id, person.name]));
+  const setters = [...new Set(entries.map((entry) => entry.targetBy).filter(Boolean))];
+  const outside = setters.filter((id) => !nameOf.has(id));
+  if (outside.length) {
+    for (const person of await User.find({ _id: { $in: outside } }).select('name')) nameOf.set(person.id, person.name);
+  }
+  const assigners = Object.fromEntries(setters.filter((id) => nameOf.has(id)).map((id) => [id, nameOf.get(id)]));
   const holidayOn = Object.fromEntries(holidays.map((holiday) => [toDayString(holiday.date), holiday.name]));
 
   return {
@@ -182,35 +232,23 @@ export async function sheetFor(viewer, { department, month }) {
     // on the sheet, 0 for everyone, nothing to set or fill. Holidays come
     // from the holiday list, so a year's holidays added there apply here too.
     days: days.map((day) => ({ ...day, holiday: holidayOn[day.date] ?? null, off: day.sunday || Boolean(holidayOn[day.date]) })),
-    people: ordered.map(({ person, rank, lead }) => ({
-      id: person.id,
-      name: person.name,
-      label: sheetLabel(person),
-      employeeId: person.employeeId,
-      designation: person.designation,
-      workFromHome: Boolean(person.workFromHome),
-      position: rank === 2 ? 'manager' : rank === 1 ? 'assistantmanager' : lead ? 'teamlead' : 'employee',
-      canLead: mayLead(person),
-      canFill: person.id === viewer.id || mayLead(person),
-      reportsTo: person.reportsTo ? String(person.reportsTo) : null,
-      away: away[person.id] ?? {},
-    })),
+    people: team.people.map((person) => ({ ...person, away: away[person.id] ?? {} })),
     entries,
     assigners,
     months,
     comments: [
       ...leaveComments,
       ...comments.map((comment) => ({
-        id: comment.id,
+        id: String(comment._id),
         user: String(comment.user),
         date: toDayString(comment.date),
-        author: comment.author ? { id: comment.author.id, name: comment.author.name } : { id: null, name: 'Someone' },
+        author: comment.author ? { id: String(comment.author._id), name: comment.author.name } : { id: null, name: 'Someone' },
         text: comment.text,
         createdAt: comment.createdAt,
         editedAt: comment.editedAt ?? null,
         fromBreakdown: Boolean(comment.entry) || Boolean(comment.fromCounts),
         // Whoever wrote it may take it back.
-        mine: comment.author ? comment.author.id === viewer.id : false,
+        mine: comment.author ? String(comment.author._id) === viewer.id : false,
       })),
     ],
     // Each person's custom comment per day: as written, and its notes.
@@ -218,14 +256,13 @@ export async function sheetFor(viewer, { department, month }) {
       user: String(note.user),
       date: toDayString(note.date),
       text: note.text ?? '',
-      notes: note.notes,
+      notes: note.notes ?? [],
       counts: (note.counts ?? []).map((line) => ({ label: line.label, count: line.count })),
     })),
     tasks: [...new Set(entries.map((entry) => entry.task))].sort(),
-    types: (await workTypes(department)).map((type) => ({ id: type.id, name: type.name, outcomes: type.outcomes ?? [] })),
-    canLead: viewerIsLead,
-    // Assistant managers and managers add and remove work types.
-    canManageTypes: viewerRank >= 1,
+    types: types.map((type) => ({ id: type.id, name: type.name, outcomes: type.outcomes ?? [] })),
+    canLead: team.canLead,
+    canManageTypes: team.canManageTypes,
   };
 }
 

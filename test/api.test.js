@@ -3507,3 +3507,83 @@ describe('work tracker: private work', () => {
     await boss.get(`/api/work/sheet?department=${CI}`).expect(200);
   });
 });
+
+describe('work tracker: the whole day in one save, with its mail', () => {
+  const DAY = '2026-03-03';
+  let worker;
+  let wasim;
+  let tara;
+  let WorkEntry;
+  let WorkMail;
+
+  beforeEach(async () => {
+    ({ default: WorkEntry } = await import('../src/models/WorkEntry.js'));
+    ({ default: WorkMail } = await import('../src/models/WorkMail.js'));
+    await Department.init();
+    await Promise.all([Department.deleteMany({}), WorkEntry.deleteMany({}), WorkMail.deleteMany({})]);
+    const assistant = await makeUser({ role: 'admin', name: 'Ops AM', email: 'ops.am@example.com', department: 'Ops' });
+    const lead = await makeUser({ name: 'Tara Lead', department: 'Ops', teamLead: true, reportsTo: assistant._id });
+    worker = await makeUser({ name: 'Wasim Office', department: 'Ops', reportsTo: lead._id });
+    await Department.create({ name: 'Ops', admins: [assistant._id] });
+    tara = await signIn(lead);
+    wasim = await signIn(worker);
+    await tara.post('/api/work/targets').send({ users: [worker.id], from: DAY, to: DAY, task: 'Sourcing Error Report', target: 90 }).expect(200);
+  });
+
+  const mail = { to: ['ops.am@example.com'], cc: ['hr@example.com'], subject: 'Work Details - 03/03/2026', message: 'Hi Sir,\nMy work.' };
+  const save = (agent, body) => agent.put('/api/work/day').send({ user: worker.id, date: DAY, ...body });
+
+  it('saves every piece of work and the mail together', async () => {
+    const start = (await wasim.get(`/api/work/mail?date=${DAY}`).expect(200)).body;
+    assert.deepEqual([start.to, start.cc, start.sent], [['ops.am@example.com'], [], null]);
+    assert.equal(start.message, 'Hi Sir,\nPlease find below my work details for 03/03/2026.');
+
+    const { body } = await save(wasim, {
+      entries: [
+        { task: 'Sourcing Error Report', achieved: 88, addBreakdown: [{ label: 'Fixed', count: 69 }] },
+        { task: 'Extra checks', target: 5, achieved: 6 },
+      ],
+      mail,
+    }).expect(200);
+    assert.deepEqual(
+      body.entries.map((entry) => [entry.task, entry.achieved, entry.date]),
+      [
+        ['Sourcing Error Report', 88, DAY],
+        ['Extra checks', 6, DAY],
+      ],
+    );
+    assert.equal(body.mail.subject, mail.subject);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    const after = (await wasim.get(`/api/work/mail?date=${DAY}`).expect(200)).body;
+    assert.equal(after.sent.status, 'sent');
+    // The next day starts from the same people.
+    const next = (await wasim.get('/api/work/mail?date=2026-03-04').expect(200)).body;
+    assert.deepEqual([next.to, next.cc, next.sent], [mail.to, mail.cc, null]);
+    // Sent again, it answers the first one.
+    const again = (await save(wasim, { mail }).expect(200)).body;
+    assert.equal(again.mail.subject, `Re: ${mail.subject}`);
+    const sheet = (await wasim.get('/api/work/sheet?month=2026-03').expect(200)).body;
+    assert.equal(sheet.comments.filter((comment) => comment.user === worker.id).length, 1);
+  });
+
+  it('saves nothing when one part of it is refused', async () => {
+    // The lead's target is not theirs to change, so the other piece waits too.
+    await save(wasim, {
+      entries: [
+        { task: 'Extra checks', achieved: 6 },
+        { task: 'Sourcing Error Report', target: 1 },
+      ],
+    }).expect(403);
+    assert.equal(await WorkEntry.countDocuments({ user: worker._id }), 1);
+    // Nothing done yet is nothing to mail, and only one's own work is mailed.
+    await save(wasim, { mail }).expect(400);
+    await save(tara, { entries: [{ task: 'Sourcing Error Report', achieved: 5 }], mail }).expect(403);
+    await save(wasim, {}).expect(400);
+    await save(wasim, { entries: [{ task: 'Sourcing Error Report', achieved: 5 }], mail: { ...mail, to: [] } }).expect(400);
+    assert.equal((await WorkEntry.findOne({ user: worker._id })).achieved, null);
+    assert.equal(await WorkMail.countDocuments(), 0);
+    // A lead saves someone's day without a mail.
+    await save(tara, { entries: [{ task: 'Sourcing Error Report', target: 100, achieved: 5 }] }).expect(200);
+  });
+});

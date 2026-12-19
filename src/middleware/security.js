@@ -32,6 +32,9 @@ export const passwordMailLimiter = limiter({ windowMs: 60 * 60 * 1000, limit: 5 
 
 export const applyLimiter = limiter({ windowMs: 60 * 60 * 1000, limit: 60 });
 
+// Saving the day's work is not limited here, only mailing it.
+export const workMailLimiter = limiter({ windowMs: 60 * 60 * 1000, limit: 20, skip: (req) => env.isTest || !req.body?.mail });
+
 // Each try signs in to Gmail, so wrong App Passwords are slowed down.
 export const appPasswordLimiter = limiter({ windowMs: 15 * 60 * 1000, limit: 10 });
 

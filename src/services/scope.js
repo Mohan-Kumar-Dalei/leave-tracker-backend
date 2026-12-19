@@ -39,9 +39,11 @@ export async function withPosition(user) {
 // the managers open every department's work unless its assistant manager made
 // it private. Nobody opens another department's work otherwise.
 export async function workDepartmentsFor(user) {
-  const departments = await Department.find().sort({ name: 1 }).select('name admins workPrivate');
+  const [departments, rank] = await Promise.all([
+    Department.find().sort({ name: 1 }).select('name admins workPrivate'),
+    rankOf(user),
+  ]);
   const id = String(user._id ?? user.id);
-  const rank = await rankOf(user);
   const mine = departmentOf(user).toLowerCase();
   const scope = rank >= 2 ? await scopeOf(user) : [];
   const inCare = (name) => !scope || scope.some((theirs) => theirs.toLowerCase() === name.toLowerCase());

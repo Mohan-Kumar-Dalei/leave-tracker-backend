@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import env from '../config/env.js';
+import { workMailLimiter } from '../middleware/security.js';
 import { validate } from '../middleware/validate.js';
 import Department from '../models/Department.js';
 import Holiday from '../models/Holiday.js';
@@ -9,14 +10,19 @@ import User from '../models/User.js';
 import WorkComment from '../models/WorkComment.js';
 import WorkDayNote from '../models/WorkDayNote.js';
 import WorkEntry from '../models/WorkEntry.js';
+import WorkMail from '../models/WorkMail.js';
 import WorkType, { workTypeNamed, workTypes } from '../models/WorkType.js';
-import { broadcastChange } from '../services/notify.js';
+import { cleanAddresses } from '../services/contacts.js';
+import { pushToUser } from '../services/events.js';
+import { newMessageId, sendMail } from '../services/mail.js';
+import { broadcastChange, notifyUsers } from '../services/notify.js';
 import { CASE_INSENSITIVE } from '../services/departments.js';
-import { departmentOf, rankOf, setsWorkVisibility } from '../services/scope.js';
-import { csvFor, departmentsFor, sheetFor, workbookFor } from '../services/workSheet.js';
+import { departmentOf, rankOf, reviewersFor, setsWorkVisibility } from '../services/scope.js';
+import { isDone, workDetailsMail, workMessage, workSubject } from '../services/workMail.js';
+import { csvFor, departmentsFor, plainEntry, sheetFor, teamFor, workbookFor } from '../services/workSheet.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http.js';
 import { addDays, parseDay, toDayString, todayString } from '../utils/dates.js';
-import { day, idParams, objectId } from '../utils/schemas.js';
+import { day, email, idParams, objectId } from '../utils/schemas.js';
 
 const router = Router();
 
@@ -102,8 +108,8 @@ async function writeDayComment(user, date, author) {
 
 const sheetQuery = z.object({ month: monthParam.optional(), department: z.string().trim().max(60).optional() });
 
-async function pickDepartment(user, asked) {
-  const allowed = await departmentsFor(user);
+async function pickDepartment(user, asked, known = null) {
+  const allowed = known ?? (await departmentsFor(user));
   if (!allowed.length) throw forbidden('No department has shared its work with you. Each one keeps it private for now.');
   if (!asked) return allowed.find((name) => name.toLowerCase() === departmentOf(user).toLowerCase()) ?? allowed[0];
   const match = allowed.find((name) => name.toLowerCase() === asked.toLowerCase());
@@ -115,9 +121,10 @@ const thisMonth = () => todayString(env.TIMEZONE).slice(0, 7);
 
 async function loadSheet(req) {
   const month = req.valid.query.month ?? thisMonth();
-  const department = await pickDepartment(req.user, req.valid.query.department);
-  const sheet = await sheetFor(req.user, { department, month });
-  return { ...sheet, departments: await departmentsFor(req.user), visibility: await visibilityOf(req.user, department) };
+  const departments = await departmentsFor(req.user);
+  const department = await pickDepartment(req.user, req.valid.query.department, departments);
+  const [sheet, visibility] = await Promise.all([sheetFor(req.user, { department, month }), visibilityOf(req.user, department)]);
+  return { ...sheet, departments, visibility };
 }
 
 // Whether a department's work is private, and whether the viewer may change it.
@@ -155,19 +162,20 @@ router.get('/departments', validate({ query: z.object({ month: monthParam.option
     .collation(CASE_INSENSITIVE)
     .sort({ name: 1 })
     .select('name');
-  const items = [];
-  for (const department of departments) {
-    const sheet = await sheetFor(req.user, { department: department.name, month });
-    const counted = sheet.entries.filter((entry) => toDayString(entry.date) <= today);
-    items.push({
-      id: department.id,
-      name: department.name,
-      on: true,
-      people: sheet.people.length,
-      target: counted.reduce((sum, entry) => sum + (entry.target ?? 0), 0),
-      achieved: counted.reduce((sum, entry) => sum + (entry.achieved ?? 0), 0),
-    });
-  }
+  const items = await Promise.all(
+    departments.map(async (department) => {
+      const sheet = await sheetFor(req.user, { department: department.name, month });
+      const counted = sheet.entries.filter((entry) => entry.date <= today);
+      return {
+        id: department.id,
+        name: department.name,
+        on: true,
+        people: sheet.people.length,
+        target: counted.reduce((sum, entry) => sum + (entry.target ?? 0), 0),
+        achieved: counted.reduce((sum, entry) => sum + (entry.achieved ?? 0), 0),
+      };
+    }),
+  );
   res.json({ month, items });
 });
 
@@ -246,8 +254,8 @@ router.patch(
     const type = await WorkType.findById(req.valid.params.id);
     if (!type) throw notFound('That work type was not found.');
     const department = await pickDepartment(req.user, type.department);
-    const sheet = await sheetFor(req.user, { department, month: thisMonth() });
-    if (!sheet.canLead) throw forbidden('Only a team lead, assistant manager or manager changes what can come of the work.');
+    if (!(await teamFor(req.user, department)).canLead)
+      throw forbidden('Only a team lead, assistant manager or manager changes what can come of the work.');
     // Each once, in the order given, whatever the case.
     const seen = new Set();
     type.outcomes = req.valid.body.outcomes.filter((name) => {
@@ -270,8 +278,7 @@ router.put(
   async (req, res) => {
     await assertManagesTypes(req.user);
     const department = await pickDepartment(req.user, req.valid.body.department);
-    const sheet = await sheetFor(req.user, { department, month: thisMonth() });
-    const members = new Set(sheet.people.map((person) => person.id));
+    const members = new Set((await teamFor(req.user, department)).people.map((person) => person.id));
     const ids = [...new Set(req.valid.body.ids)];
     if (ids.some((id) => !members.has(id))) throw badRequest('Everyone in the order must be in this department.');
     await User.bulkWrite(ids.map((id, index) => ({ updateOne: { filter: { _id: id }, update: { $set: { sheetOrder: index + 1 } } } })));
@@ -289,18 +296,15 @@ async function typeNamed(name, department) {
 }
 
 // What the viewer may do for one person, worked out the same way the sheet does.
-// `sheets` keeps each department's month sheet for the rest of one request,
-// so setting work for many people loads it once, not once for each person.
-async function rightsOver(viewer, personId, date, sheets = new Map()) {
-  const record = await User.findById(personId).select('department');
-  const allowed = await departmentsFor(viewer);
+// `teams` keeps each department's people for the rest of one request, so
+// setting work for many people loads them once, not once for each person.
+async function rightsOver(viewer, personId, teams = new Map()) {
+  const [record, allowed] = await Promise.all([User.findById(personId).select('department'), departmentsFor(viewer)]);
   const department = record && allowed.find((name) => name.toLowerCase() === departmentOf(record).toLowerCase());
   if (!department) throw notFound('That person was not found.');
-  const month = toDayString(date).slice(0, 7);
-  const key = `${department.toLowerCase()}|${month}`;
-  if (!sheets.has(key)) sheets.set(key, sheetFor(viewer, { department, month }));
-  const sheet = await sheets.get(key);
-  const person = sheet.people.find((item) => item.id === personId);
+  const key = department.toLowerCase();
+  if (!teams.has(key)) teams.set(key, teamFor(viewer, department));
+  const person = (await teams.get(key)).people.find((item) => item.id === personId);
   if (!person) throw notFound('That person was not found.');
   return { ...person, department };
 }
@@ -310,89 +314,243 @@ const isOwn = (entry, id) => !entry.targetBy || String(entry.targetBy) === id;
 
 const isSunday = (date) => parseDay(date).getUTCDay() === 0;
 
-// Sets one piece of one person's work on one day. A lead sets the target (and
-// may correct the rest); the person fills in achieved, OT and what came of it,
-// and may add work of their own.
+// What can be said about one piece of work on a day. `addBreakdown` is counts
+// to add to what came of it so far (each save adds more).
+const entryFields = {
+  category: z.string().trim().max(60).optional(),
+  task,
+  target: count.optional(),
+  achieved: count.nullable().optional(),
+  overtime: count.optional(),
+  sourceName: sourceName.optional(),
+  sourceUrl: sourceUrl.optional(),
+  breakdown: breakdown.optional(),
+  addBreakdown: breakdown.optional(),
+};
+
+// Whose day it is and what the viewer may do there; not on a day off.
+async function openDay(viewer, user, date) {
+  if (isSunday(date)) throw badRequest('Sunday is off: there is no target to set or fill.');
+  const [holiday, person] = await Promise.all([
+    Holiday.findOne({ date: parseDay(date), restricted: { $ne: true } }).select('name'),
+    rightsOver(viewer, user),
+  ]);
+  if (holiday) throw badRequest(`${holiday.name} is a holiday, the office is closed: there is no target to set or fill.`);
+  return person;
+}
+
+// One piece of one person's work on one day, changed but not yet saved. A lead
+// sets the target (and may correct the rest); the person fills in achieved, OT
+// and what came of it, and may add work of their own.
+async function changeEntry(viewer, person, date, fields) {
+  const { task: work, target, achieved, overtime, addBreakdown: more, sourceName: where, sourceUrl: link } = fields;
+  const user = person.id;
+  let counts = fields.breakdown;
+  const settingTarget = target !== undefined;
+  const filling = achieved !== undefined || overtime !== undefined || counts !== undefined || more !== undefined;
+  if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
+  if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
+  if (more !== undefined && (await WorkDayNote.exists({ user, date: parseDay(date) }))) {
+    throw conflict('The counts for this day come from your custom comment. Change them there.');
+  }
+
+  const kind = await typeNamed(fields.category, person.department);
+  let entry = await WorkEntry.findOne({ user, date: parseDay(date), task: work });
+  // Work with no target yet still counts (a target of 0 until a lead sets one).
+  if (!entry) entry = new WorkEntry({ user, date: parseDay(date), task: work, category: kind ?? '' });
+  // Added counts join what is there, label by label.
+  if (more !== undefined) {
+    const totals = new Map((entry.breakdown ?? []).map((line) => [line.label.toLowerCase(), { label: line.label, count: line.count }]));
+    for (const line of more) {
+      const key = line.label.trim().toLowerCase();
+      const was = totals.get(key);
+      totals.set(key, { label: was?.label ?? line.label.trim(), count: (was?.count ?? 0) + line.count });
+    }
+    counts = [...totals.values()];
+  }
+  // A lead sets targets. Someone may also add work of their own with their
+  // own target; work a lead assigned stays as the lead set it.
+  const ownWork = user === viewer.id && isOwn(entry, viewer.id);
+  if (settingTarget && !person.canLead && !ownWork) {
+    throw forbidden('Only a team lead or someone above this person sets their target.');
+  }
+  if (person.canLead || ownWork) {
+    entry.task = work;
+    if (kind) entry.category = kind;
+  }
+  if (settingTarget) {
+    entry.target = target;
+    entry.targetBy = viewer._id;
+  }
+  // Where to do it is the lead's to say (or the person's, for their own work).
+  if ((where !== undefined || link !== undefined) && !person.canLead && !ownWork) {
+    throw forbidden('Only a team lead or someone above this person says where the work is done.');
+  }
+  if (where !== undefined) entry.sourceName = where;
+  if (link !== undefined) entry.sourceUrl = link;
+  if (achieved !== undefined) entry.achieved = achieved;
+  if (overtime !== undefined) entry.overtime = overtime;
+  if (counts !== undefined) entry.breakdown = counts.filter((line) => line.count > 0 || line.label);
+  if (filling) entry.filledBy = viewer._id;
+  // The day's counts become (or rewrite) the comment on the day.
+  return { entry, recount: counts !== undefined || achieved !== undefined };
+}
+
+// Sets one piece of one person's work on one day.
+router.put('/entries', validate({ body: z.strictObject({ user: objectId, date: day, ...entryFields }) }), async (req, res) => {
+  const { user, date, ...fields } = req.valid.body;
+  const person = await openDay(req.user, user, date);
+  const { entry, recount } = await changeEntry(req.user, person, date, fields);
+  await entry.save();
+  if (recount) await writeDayComment(user, parseDay(date), req.user._id);
+  res.json({ entry });
+  broadcastChange();
+});
+
+const mailTable = z
+  .strictObject({
+    label: z.string().trim().min(1, 'Give every row a name').max(80),
+    columns: z.array(z.string().trim().min(1, 'Give every column a name').max(120)).min(1).max(12, 'Keep the table to 12 columns'),
+    rows: z
+      .array(
+        z.strictObject({
+          label: z.string().trim().min(1, 'Give every row a name').max(80),
+          values: z.array(z.string().trim().max(300)).max(12),
+        }),
+      )
+      .max(40, 'Keep the table to 40 rows'),
+    note: z.string().trim().max(2000).default(''),
+  })
+  .refine((table) => table.rows.every((row) => row.values.length === table.columns.length), 'Every row needs a value for each column');
+
+// The whole day in one save: every piece of work that changed, and, if asked,
+// the "work details" mail made from the day as it is after the save. Nothing
+// is saved unless all of it can be. The mail goes after the answer, so the app
+// never waits on Gmail; a mail that fails is told in the bell and in the Mail tab.
 router.put(
-  '/entries',
+  '/day',
+  workMailLimiter,
   validate({
     body: z.strictObject({
       user: objectId,
       date: day,
-      category: z.string().trim().max(60).optional(),
-      task,
-      target: count.optional(),
-      achieved: count.nullable().optional(),
-      overtime: count.optional(),
-      sourceName: sourceName.optional(),
-      sourceUrl: sourceUrl.optional(),
-      breakdown: breakdown.optional(),
-      // Counts to add to what came of it so far (each save adds more).
-      addBreakdown: breakdown.optional(),
+      entries: z.array(z.strictObject(entryFields)).max(40).default([]),
+      mail: z
+        .strictObject({
+          to: z.array(email).min(1, 'Add at least one person in To').max(10, 'Send to at most 10 people'),
+          cc: z.array(email).max(15, 'Copy at most 15 people').default([]),
+          subject: z
+            .string()
+            .trim()
+            .min(3, 'Write a subject')
+            .max(150, 'Keep the subject under 150 characters')
+            .regex(/^[^\r\n]+$/, 'Keep the subject on one line'),
+          message: z.string().trim().min(2, 'Write a line for the mail').max(2000, 'Keep the mail under 2000 characters'),
+          // The table as the person changed it for the mail. It changes the
+          // mail only, never the work that is saved.
+          table: mailTable.optional(),
+        })
+        .optional(),
     }),
   }),
   async (req, res) => {
-    const { user, date, task: work, target, achieved, overtime, addBreakdown: more } = req.valid.body;
-    let counts = req.valid.body.breakdown;
-    const { sourceName: where, sourceUrl: link } = req.valid.body;
-    if (isSunday(date)) throw badRequest('Sunday is off: there is no target to set or fill.');
-    const holiday = await Holiday.findOne({ date: parseDay(date), restricted: { $ne: true } }).select('name');
-    if (holiday) throw badRequest(`${holiday.name} is a holiday, the office is closed: there is no target to set or fill.`);
-    const person = await rightsOver(req.user, user, parseDay(date));
-    const settingTarget = target !== undefined;
-    const filling = achieved !== undefined || overtime !== undefined || counts !== undefined || more !== undefined;
-    if (filling && !person.canFill) throw forbidden('You can only fill in your own work.');
-    if (filling && date > todayString(env.TIMEZONE)) throw badRequest('Fill in what you achieved on the day or after it, not before.');
-    if (more !== undefined && (await WorkDayNote.exists({ user, date: parseDay(date) }))) {
-      throw conflict('The counts for this day come from your custom comment. Change them there.');
+    const { user, date, entries: changes, mail } = req.valid.body;
+    if (!changes.length && !mail) throw badRequest('There is nothing to save.');
+    const on = { user, date: parseDay(date) };
+    if (mail && user !== req.user.id) throw forbidden('You can only mail your own work.');
+    if (mail && date > todayString(env.TIMEZONE)) throw badRequest('Mail the work on the day or after it, not before.');
+    if (new Set(changes.map((one) => one.task.toLowerCase())).size !== changes.length) throw badRequest('Name each piece of work once.');
+
+    const person = await openDay(req.user, user, date);
+    const changed = await Promise.all(changes.map((fields) => changeEntry(req.user, person, date, fields)));
+
+    const to = mail ? cleanAddresses(mail.to) : [];
+    const cc = mail ? cleanAddresses(mail.cc, to) : [];
+    let work = [];
+    if (mail) {
+      const now = new Map(changed.map(({ entry }) => [entry.id, entry]));
+      // In the order the page shows them, the new ones last.
+      const before = await WorkEntry.find(on).sort({ task: 1 });
+      work = [...before.map((entry) => now.get(entry.id) ?? entry), ...changed.map(({ entry }) => entry).filter((entry) => entry.isNew)];
+      if (!work.some(isDone)) throw badRequest('Fill in what you achieved first, then mail it.');
     }
 
-    const kind = await typeNamed(req.valid.body.category, person.department);
-    let entry = await WorkEntry.findOne({ user, date: parseDay(date), task: work });
-    // Work with no target yet still counts (a target of 0 until a lead sets one).
-    if (!entry) entry = new WorkEntry({ user, date: parseDay(date), task: work, category: kind ?? '' });
-    // Added counts join what is there, label by label.
-    if (more !== undefined) {
-      const totals = new Map((entry.breakdown ?? []).map((line) => [line.label.toLowerCase(), { label: line.label, count: line.count }]));
-      for (const line of more) {
-        const key = line.label.trim().toLowerCase();
-        const was = totals.get(key);
-        totals.set(key, { label: was?.label ?? line.label.trim(), count: (was?.count ?? 0) + line.count });
-      }
-      counts = [...totals.values()];
-    }
-    // A lead sets targets. Someone may also add work of their own with their
-    // own target; work a lead assigned stays as the lead set it.
-    const ownWork = user === req.user.id && isOwn(entry, req.user.id);
-    if (settingTarget && !person.canLead && !ownWork) {
-      throw forbidden('Only a team lead or someone above this person sets their target.');
-    }
-    if (person.canLead || ownWork) {
-      entry.task = work;
-      if (kind) entry.category = kind;
-    }
-    if (settingTarget) {
-      entry.target = target;
-      entry.targetBy = req.user._id;
-    }
-    // Where to do it is the lead's to say (or the person's, for their own work).
-    if ((where !== undefined || link !== undefined) && !person.canLead && !ownWork) {
-      throw forbidden('Only a team lead or someone above this person says where the work is done.');
-    }
-    if (where !== undefined) entry.sourceName = where;
-    if (link !== undefined) entry.sourceUrl = link;
-    if (achieved !== undefined) entry.achieved = achieved;
-    if (overtime !== undefined) entry.overtime = overtime;
-    if (counts !== undefined) entry.breakdown = counts.filter((line) => line.count > 0 || line.label);
-    if (filling) entry.filledBy = req.user._id;
-    await entry.save();
+    await Promise.all(changed.map(({ entry }) => entry.validate()));
+    for (const { entry } of changed) await entry.save();
+    if (changed.some(({ recount }) => recount)) await writeDayComment(user, on.date, req.user._id);
 
-    // The day's counts become (or rewrite) the comment on the day.
-    if (counts !== undefined || achieved !== undefined) await writeDayComment(user, parseDay(date), req.user._id);
-    res.json({ entry });
+    let record = null;
+    let earlier = null;
+    if (mail) {
+      earlier = await WorkMail.findOne({ ...on, status: 'sent' }).sort({ createdAt: 1 });
+      const subject = earlier && !/^re:/i.test(mail.subject) ? `Re: ${mail.subject}` : mail.subject;
+      record = await WorkMail.create({ ...on, to, cc, subject, message: mail.message, table: mail.table, messageId: newMessageId() });
+    }
+    res.json({ entries: changed.map(({ entry }) => plainEntry(entry)), mail: record });
     broadcastChange();
+    if (!record) return;
+
+    try {
+      const note = await WorkDayNote.findOne(on);
+      const sent = await sendMail({
+        ...workDetailsMail({
+          sender: req.user,
+          day: date,
+          entries: work,
+          counts: note?.counts ?? [],
+          notes: note?.notes ?? [],
+          table: mail.table,
+          to,
+          cc,
+          subject: record.subject,
+          message: record.message,
+          inReplyTo: earlier?.messageId,
+        }),
+        messageId: record.messageId,
+      });
+      record.status = sent ? 'sent' : 'failed';
+    } catch (error) {
+      console.error(`[mail] work details of ${date} could not be sent: ${error.message}`);
+      record.status = 'failed';
+    }
+    await record.save().catch((error) => console.error(`[mail] could not note the work mail: ${error.message}`));
+    if (record.status === 'failed') {
+      await notifyUsers([req.user.id], {
+        kind: 'gmail',
+        title: 'Your work details mail did not go',
+        body: 'Your work is saved. Open the Mail tab in the Work tracker and send it again.',
+        link: '/work?tab=mail',
+      }).catch(() => {});
+    }
+    pushToUser(req.user.id, 'leave-changed', {});
   },
 );
+
+// What the Mail tab starts from: the people the last mail went to
+// (else whoever decides this person's leave), the usual words, and the mail
+// already sent for this day, if any.
+const SENDING_FOR = 5 * 60 * 1000;
+router.get('/mail', validate({ query: z.object({ date: day }) }), async (req, res) => {
+  const { date } = req.valid.query;
+  const [last, sent] = await Promise.all([
+    WorkMail.findOne({ user: req.user._id }).sort({ createdAt: -1 }),
+    WorkMail.findOne({ user: req.user._id, date: parseDay(date) }).sort({ createdAt: -1 }),
+  ]);
+  const to = last?.to ?? (await reviewersFor(req.user)).map((person) => person.email);
+  const greeting = last?.message
+    ?.split('\n')[0]
+    .trim()
+    .match(/^(hi|hello|dear|respected|good)\b.{0,60}$/i)?.[0];
+  // A restart in the middle of sending leaves it unsure: say it did not go.
+  const stuck = sent?.status === 'sending' && Date.now() - sent.createdAt.getTime() > SENDING_FOR;
+  res.json({
+    to,
+    cc: last?.cc ?? [],
+    subject: workSubject(date),
+    message: workMessage(date, date === todayString(env.TIMEZONE), greeting),
+    sent: sent ? { ...sent.toJSON(), status: stuck ? 'failed' : sent.status } : null,
+  });
+});
 
 // Removes many pieces of work at once (a person's month, or a whole piece
 // of work for everyone), for a team lead, assistant manager or manager. Each
@@ -400,10 +558,10 @@ router.put(
 router.post('/entries/remove', validate({ body: z.strictObject({ ids: z.array(objectId).min(1).max(3000) }) }), async (req, res) => {
   const entries = await WorkEntry.find({ _id: { $in: req.valid.body.ids } }).select('user date task');
   const rights = new Map();
-  const sheets = new Map();
+  const teams = new Map();
   for (const entry of entries) {
-    const key = `${entry.user}|${toDayString(entry.date).slice(0, 7)}`;
-    if (!rights.has(key)) rights.set(key, await rightsOver(req.user, String(entry.user), entry.date, sheets));
+    const key = String(entry.user);
+    if (!rights.has(key)) rights.set(key, await rightsOver(req.user, key, teams));
     if (!rights.get(key).canLead) throw forbidden(`You cannot remove ${rights.get(key).name}'s work.`);
   }
   const ids = entries.map((entry) => entry._id);
@@ -421,7 +579,7 @@ router.post('/entries/remove', validate({ body: z.strictObject({ ids: z.array(ob
 router.delete('/entries/:id', validate({ params: idParams }), async (req, res) => {
   const entry = await WorkEntry.findById(req.valid.params.id);
   if (!entry) throw notFound('That work was not found.');
-  const person = await rightsOver(req.user, String(entry.user), entry.date);
+  const person = await rightsOver(req.user, String(entry.user));
   const ownWork = String(entry.user) === req.user.id && isOwn(entry, req.user.id);
   if (!person.canLead && !ownWork) throw forbidden('Work your team lead assigned can only be removed by them or your assistant manager.');
   await entry.deleteOne();
@@ -439,7 +597,7 @@ router.post(
   validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().min(1, 'Write the comment.').max(4000) }) }),
   async (req, res) => {
     const { user, date, text } = req.valid.body;
-    const person = await rightsOver(req.user, user, parseDay(date));
+    const person = await rightsOver(req.user, user);
     if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
     const comment = await WorkComment.create({ user, date: parseDay(date), author: req.user._id, text });
     res.status(201).json({ comment });
@@ -546,7 +704,7 @@ router.post(
   validate({ body: z.strictObject({ user: objectId, date: day, text: z.string().trim().max(4000, 'Keep it under 4000 characters') }) }),
   async (req, res) => {
     const { user, date, text } = req.valid.body;
-    const person = await rightsOver(req.user, user, parseDay(date));
+    const person = await rightsOver(req.user, user);
     if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
     const entries = await WorkEntry.find({ user, date: parseDay(date) }).sort({ createdAt: 1, _id: 1 });
     const { pieces, notes, counts } = readCustomComment(text, entries);
@@ -569,7 +727,7 @@ router.put(
   async (req, res) => {
     const { user, date, text } = req.valid.body;
     if (date > todayString(env.TIMEZONE)) throw badRequest('Write it on the day or after it, not before.');
-    const person = await rightsOver(req.user, user, parseDay(date));
+    const person = await rightsOver(req.user, user);
     if (!person.canFill) throw forbidden('You can comment on your own work, or on the work of people you set targets for.');
     const entries = await WorkEntry.find({ user, date: parseDay(date) }).sort({ createdAt: 1, _id: 1 });
     const { pieces, notes, counts } = readCustomComment(text, entries);
@@ -660,8 +818,8 @@ router.post(
     if (from.slice(0, 7) !== to.slice(0, 7)) throw badRequest('Set one month at a time.');
     const start = parseDay(from);
     const end = parseDay(to);
-    const sheets = new Map();
-    const rights = await Promise.all(users.map((id) => rightsOver(req.user, id, start, sheets)));
+    const teams = new Map();
+    const rights = await Promise.all(users.map((id) => rightsOver(req.user, id, teams)));
     const refused = rights.filter((person) => !person.canLead);
     if (refused.length) throw forbidden(`You cannot set targets for ${refused.map((person) => person.name).join(', ')}.`);
     // Work types are each department's own, so one department at a time.
