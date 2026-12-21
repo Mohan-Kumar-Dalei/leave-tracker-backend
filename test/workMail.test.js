@@ -32,8 +32,6 @@ describe('work details mail', () => {
         ['No. of Fixed', 69],
         ['No. of Integration Fixed', 6],
         ['No. of Highlight to tech', 13],
-        ['Pending', 0],
-        ['Other issue', 0],
       ],
     );
   });
@@ -55,8 +53,8 @@ describe('work details mail', () => {
       ['Sourcing - Sourcing Error Report', 'Broken RSS', 'Other counts'],
     );
     const rows = (index) => table.works[index].rows.map((row) => `${row.label} ${row.value}`);
-    assert.deepEqual(rows(1), ['Total Number 17', 'No. of Fixed 10', 'No. of Webpage issue 5', 'Pending 2', 'Other issue 0']);
-    assert.deepEqual(rows(2), ['No. of Unique 3', 'Pending 0', 'Other issue 0']);
+    assert.deepEqual(rows(1), ['Total Number 17', 'No. of Fixed 10', 'No. of Webpage issue 5', 'Pending 2']);
+    assert.deepEqual(rows(2), ['No. of Unique 3']);
     assert.equal(table.note, 'Site down');
   });
 

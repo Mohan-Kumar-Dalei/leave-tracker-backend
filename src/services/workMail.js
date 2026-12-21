@@ -5,7 +5,7 @@ import { escapeHtml, signatureHtml, signatureText, slash } from './leaveMail.js'
 // work under the last), then thanks and the signature.
 
 // The order the rows come in: these first, then anything else that was
-// counted, then the last two, which are always there (0 when nothing was).
+// counted, then the last two. Only what was counted gets a row.
 const FIRST = [
   ['No. of Fixed', /^fixed$/i],
   ['No. of Integration Fixed', /^integration fixed$/i],
@@ -39,7 +39,7 @@ function workRows({ name, total, lines }) {
     return found;
   };
   const first = FIRST.map(([label]) => take(label)).filter(Boolean);
-  const last = LAST.map(([label]) => take(label) ?? { label, value: 0 });
+  const last = LAST.map(([label]) => take(label)).filter(Boolean);
   return {
     label: 'Work Name',
     name,
