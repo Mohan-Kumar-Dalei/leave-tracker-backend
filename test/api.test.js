@@ -1166,6 +1166,14 @@ describe('team page', () => {
     assert.deepEqual(Object.keys(byName).sort(), ['Away Person', 'Boss', 'Team Viewer', 'Unpaid Person']);
     assert.equal(body.location, 'Bhubaneswar');
     assert.equal(body.weekend, new Date(`${body.today}T00:00:00Z`).getUTCDay() === 0);
+
+    // An office holiday today is named; a restricted one is not a day off.
+    assert.equal(body.holiday, null);
+    const holiday = await Holiday.create({ name: 'Christmas', date: today, restricted: true });
+    assert.equal((await agent.get('/api/team').expect(200)).body.holiday, null);
+    await Holiday.updateOne({ _id: holiday._id }, { restricted: false });
+    assert.equal((await agent.get('/api/team').expect(200)).body.holiday, 'Christmas');
+    await Holiday.deleteOne({ _id: holiday._id });
     assert.deepEqual(body.departments, ['Content Integration', 'Research']);
     assert.deepEqual(
       [byName['Team Viewer'].designation, byName['Team Viewer'].phone, byName['Away Person'].designation, byName['Away Person'].department],

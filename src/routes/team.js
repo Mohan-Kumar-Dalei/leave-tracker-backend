@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import env from '../config/env.js';
 import Department from '../models/Department.js';
+import Holiday from '../models/Holiday.js';
 import ImportedUsage from '../models/ImportedUsage.js';
 import Leave from '../models/Leave.js';
 import LeaveType from '../models/LeaveType.js';
@@ -26,12 +27,14 @@ router.get('/', async (req, res) => {
   const today = todayString(env.TIMEZONE);
   const day = parseDay(today);
 
-  const [people, onLeave, departments] = await Promise.all([
+  const [people, onLeave, departments, holiday] = await Promise.all([
     User.find({ isActive: true, role: { $ne: 'owner' }, ...notHidden })
       .select('name employeeId email phone designation department role avatarUrl reportsTo workFromHome teamLead leaveReportTo')
       .sort({ name: 1 }),
     Leave.find({ status: 'approved', from: { $lte: day }, to: { $gte: day } }).populate('leaveType', 'name code'),
     Department.find().select('name manager admins'),
+    // Restricted holidays are working days for most people, so not those.
+    Holiday.findOne({ date: day, restricted: false }).select('name'),
   ]);
 
   const leaveOf = new Map(
@@ -121,6 +124,8 @@ router.get('/', async (req, res) => {
     today,
     // The weekend (Sunday): everyone is off, and the dashboard says so.
     weekend: env.weekendDays.includes(day.getUTCDay()),
+    // Today's office holiday, by name, when there is one.
+    holiday: holiday?.name ?? null,
     location: env.COMPANY_LOCATION,
     // HR first, then the departments by name.
     departments: [...new Set(members.flatMap((member) => [member.department, ...member.manages]))].sort(
